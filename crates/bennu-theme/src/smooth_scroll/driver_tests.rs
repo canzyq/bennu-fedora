@@ -361,3 +361,33 @@ fn a_vertical_scroller_still_ignores_the_sideways_part() {
     harness.pixels_xy(-30.0, -10.0);
     assert_eq!(harness.offsets(), Vector::new(0.0, 10.0));
 }
+
+/// 窗口失焦或后续按键不带 Ctrl 时，滚动区不能继续把普通滚轮当成 Ctrl+滚轮缩放。
+#[test]
+fn unfocus_and_key_release_clear_stale_ctrl_modifier_for_wheel_scrolling() {
+    let mut harness = Harness::new(keyboard::Modifiers::CTRL);
+    let (messages, _) = harness.wheel_down();
+    assert_eq!(messages, vec![CTRL_WHEEL]);
+
+    harness.send(Event::Window(window::Event::Unfocused));
+    let (messages, _) = harness.wheel_down();
+    assert!(messages.is_empty(), "unfocused window must not keep CTRL");
+    harness.settle();
+    assert!(harness.offsets().y > 0.0);
+
+    harness.send(Event::Keyboard(keyboard::Event::ModifiersChanged(
+        keyboard::Modifiers::CTRL,
+    )));
+    harness.send(Event::Keyboard(keyboard::Event::KeyReleased {
+        key: keyboard::Key::Named(keyboard::key::Named::Space),
+        modified_key: keyboard::Key::Named(keyboard::key::Named::Space),
+        physical_key: keyboard::key::Physical::Code(keyboard::key::Code::Space),
+        location: keyboard::Location::Standard,
+        modifiers: keyboard::Modifiers::empty(),
+    }));
+    let (messages, _) = harness.wheel_down();
+    assert!(
+        messages.is_empty(),
+        "key release without CTRL must clear stale CTRL"
+    );
+}

@@ -1,7 +1,6 @@
 use iced::advanced::{layout, overlay, renderer, widget, Clipboard, Layout, Shell, Widget};
-use iced::mouse;
 use iced::widget::scrollable;
-use iced::{Element, Event, Length, Point, Rectangle, Size, Vector};
+use iced::{keyboard, mouse, window, Element, Event, Length, Point, Rectangle, Size, Vector};
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -195,6 +194,9 @@ enum FloatingInputEvent {
     PrimaryPress,
     SecondaryPress,
     OtherMouse,
+    /// 修饰键变化、窗口失焦等被动状态同步：浮层拦下交互事件时也必须透传给底层控件，
+    /// 否则像 `Ctrl+Space` 打开超级输入框后松开 `Ctrl`，底层滚动区缓存的修饰键会卡死在 `CTRL`。
+    PassiveStateSync,
     NonMouse,
 }
 
@@ -204,12 +206,17 @@ impl FloatingInputEvent {
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => Self::PrimaryPress,
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Right)) => Self::SecondaryPress,
             Event::Mouse(_) => Self::OtherMouse,
+            Event::Keyboard(keyboard::Event::ModifiersChanged(_))
+            | Event::Window(window::Event::Unfocused) => Self::PassiveStateSync,
             _ => Self::NonMouse,
         }
     }
 
     fn is_mouse(self) -> bool {
-        self != Self::NonMouse
+        matches!(
+            self,
+            Self::PrimaryPress | Self::SecondaryPress | Self::OtherMouse
+        )
     }
 }
 
@@ -544,6 +551,13 @@ fn decide_floating_input<Message: Clone>(
     pointer_target: FloatingPointerTarget,
     input_event: FloatingInputEvent,
 ) -> FloatingInputDecision<Message> {
+    if input_event == FloatingInputEvent::PassiveStateSync {
+        return FloatingInputDecision {
+            dismiss_message: None,
+            background_update: BackgroundUpdateDecision::Update,
+        };
+    }
+
     if pointer_target == FloatingPointerTarget::FloatingBounds
         && (background_input_policy == BackgroundInputPolicy::Blocked
             || outside_click_dismissal.is_some())

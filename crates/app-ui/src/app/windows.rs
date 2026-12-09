@@ -452,6 +452,7 @@ impl FileBrowser {
     pub(super) fn handle_window_unfocused(&mut self, window: window::Id) -> Task<Message> {
         if self.system_focused_window == Some(window) {
             self.system_focused_window = None;
+            self.keyboard_modifiers = iced::keyboard::Modifiers::empty();
         }
         if window == self.main_window {
             self.search_history_interaction.reset();

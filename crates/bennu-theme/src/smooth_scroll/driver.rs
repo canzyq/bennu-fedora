@@ -176,8 +176,18 @@ where
         shell: &mut Shell<'_, Message>,
         viewport: &Rectangle,
     ) {
-        if let Event::Keyboard(keyboard::Event::ModifiersChanged(modifiers)) = event {
-            tree.state.downcast_mut::<CaptureState>().modifiers = *modifiers;
+        match event {
+            Event::Keyboard(
+                keyboard::Event::ModifiersChanged(modifiers)
+                | keyboard::Event::KeyPressed { modifiers, .. }
+                | keyboard::Event::KeyReleased { modifiers, .. },
+            ) => {
+                tree.state.downcast_mut::<CaptureState>().modifiers = *modifiers;
+            }
+            Event::Window(window::Event::Unfocused) => {
+                tree.state.downcast_mut::<CaptureState>().modifiers = keyboard::Modifiers::empty();
+            }
+            _ => {}
         }
         let shift = self.shift();
         // 嵌套滚动区必须让里层先认领滚轮，这里只兜底。

@@ -519,3 +519,41 @@ fn a_layer_that_captures_the_pointer_hides_it_from_what_is_underneath() {
     );
     assert_eq!(press(true), (mouse::Interaction::Idle, vec![]));
 }
+
+/// 用 Ctrl+Space 打开超级输入框等阻塞浮层后松开 Ctrl：修饰键同步事件和窗口失焦必须透传给底层，
+/// 不能让底层滚动区一直卡在 CTRL 状态把滚轮当缩放。
+#[test]
+fn blocking_floating_layers_forward_modifier_and_unfocus_sync_to_background() {
+    let dismissal = dismissal(OutsideDismissalPolicy::CapturedPrimaryPress);
+    for event in [
+        Event::Keyboard(keyboard::Event::ModifiersChanged(
+            keyboard::Modifiers::empty(),
+        )),
+        Event::Window(window::Event::Unfocused),
+    ] {
+        let input_event = FloatingInputEvent::from_iced_event(&event);
+        assert_eq!(input_event, FloatingInputEvent::PassiveStateSync);
+        assert!(!input_event.is_mouse());
+
+        for target in [
+            FloatingPointerTarget::FloatingBounds,
+            FloatingPointerTarget::Background,
+            FloatingPointerTarget::CursorUnavailable,
+        ] {
+            for outside_dismissal in [None, Some(&dismissal)] {
+                assert_eq!(
+                    decide_floating_input(
+                        BackgroundInputPolicy::Blocked,
+                        outside_dismissal,
+                        target,
+                        input_event,
+                    ),
+                    FloatingInputDecision {
+                        dismiss_message: None,
+                        background_update: BackgroundUpdateDecision::Update,
+                    }
+                );
+            }
+        }
+    }
+}

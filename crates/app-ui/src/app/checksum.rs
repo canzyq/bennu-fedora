@@ -363,7 +363,7 @@ impl FileBrowser {
         };
         let digest = digests.digest(algorithm).to_owned();
         state.last_copied = Some(algorithm);
-        write_desktop_clipboard_text_command(digest)
+        write_desktop_clipboard_text_command(digest, self.wayland_clipboard_controller())
     }
 
     fn accept_checksum_file_load(&mut self, load: ChecksumFileLoad) {
@@ -427,9 +427,12 @@ fn checksum_compute_command(
     }))
 }
 
-fn write_desktop_clipboard_text_command(text: String) -> Task<Message> {
+fn write_desktop_clipboard_text_command(
+    text: String,
+    wayland_clipboard: Option<std::sync::Arc<desktop_linux::WaylandDndController>>,
+) -> Task<Message> {
     Task::perform(
-        desktop_linux::write_desktop_clipboard_text(text),
+        desktop_linux::write_desktop_clipboard_text_with_wayland(text, wayland_clipboard),
         |result| {
             Message::Checksum(ChecksumMessage::HashCopied(
                 result.map_err(|error| error.to_string()),

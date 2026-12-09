@@ -14,11 +14,13 @@ use smithay_client_toolkit::seat::{
     Capability, SeatHandler,
 };
 use smithay_client_toolkit::shm::{Shm, ShmHandler};
+use wayland_client::backend::ObjectId;
 use wayland_client::protocol::{
     wl_compositor::WlCompositor, wl_data_device::WlDataDevice, wl_data_device_manager::DndAction,
-    wl_data_source::WlDataSource, wl_pointer::WlPointer, wl_seat::WlSeat, wl_surface,
+    wl_data_source::WlDataSource, wl_keyboard::{self, WlKeyboard}, wl_pointer::WlPointer,
+    wl_seat::WlSeat, wl_surface,
 };
-use wayland_client::{Connection, QueueHandle};
+use wayland_client::{Connection, Dispatch, Proxy, QueueHandle};
 
 use super::payload::{
     drop_origin_for_mime, negotiated_drop_action, send_when_writable, start_drop_reading,
@@ -44,10 +46,16 @@ impl SeatHandler for WaylandFileDnd {
         capability: Capability,
     ) {
         let seat_index = self.ensure_seat_object(qh, &seat);
-        if capability == Capability::Pointer && self.seat_objects[seat_index].pointer.is_none() {
-            if let Ok(pointer) = self.seat_state.get_pointer(qh, &seat) {
-                self.seat_objects[seat_index].pointer = Some(pointer);
+        match capability {
+            Capability::Pointer if self.seat_objects[seat_index].pointer.is_none() => {
+                if let Ok(pointer) = self.seat_state.get_pointer(qh, &seat) {
+                    self.seat_objects[seat_index].pointer = Some(pointer);
+                }
             }
+            Capability::Keyboard if self.seat_objects[seat_index].keyboard.is_none() => {
+                self.seat_objects[seat_index].keyboard = Some(seat.get_keyboard(qh, seat.id()));
+            }
+            _ => {}
         }
     }
 
@@ -58,22 +66,29 @@ impl SeatHandler for WaylandFileDnd {
         seat: WlSeat,
         capability: Capability,
     ) {
-        if capability != Capability::Pointer {
-            return;
-        }
-
-        if let Some(seat_object) = self
+        let Some(seat_object) = self
             .seat_objects
             .iter_mut()
             .find(|seat_object| seat_object.seat == seat)
-        {
-            seat_object.release_pointer();
+        else {
+            return;
+        };
+        match capability {
+            Capability::Pointer => seat_object.release_pointer(),
+            // 键盘能力消失时只释放 wl_keyboard，不释放 data_device（见 Cargo.toml
+            // smithay-clipboard 补丁说明：data_device 跟着 seat 走，避免悬挂 data_offer 崩连接）。
+            Capability::Keyboard => seat_object.release_keyboard(),
+            _ => {}
         }
     }
 
     fn remove_seat(&mut self, _conn: &Connection, _qh: &QueueHandle<Self>, seat: WlSeat) {
+        let seat_id = seat.id();
         self.seat_objects
             .retain(|seat_object| seat_object.seat != seat);
+        if self.latest_clipboard_seat.as_ref() == Some(&seat_id) {
+            self.latest_clipboard_seat = None;
+        }
     }
 }
 
@@ -86,6 +101,12 @@ impl PointerHandler for WaylandFileDnd {
         events: &[PointerEvent],
     ) {
         for event in events {
+            if let PointerEventKind::Press { serial, .. }
+            | PointerEventKind::Release { serial, .. } = event.kind
+            {
+                self.record_pointer_serial_for_clipboard(pointer, serial);
+            }
+
             if event.surface != self.surface {
                 continue;
             }
@@ -274,27 +295,30 @@ impl DataSourceHandler for WaylandFileDnd {
             .drag_sources
             .iter()
             .find(|drag_session| drag_session.source.inner() == source);
-        let Some(drag_session) = known_source else {
+        if let Some(drag_session) = known_source {
+            if let Some(payload) = drag_session.payload.for_mime(&mime) {
+                tracing::debug!(mime, "Wayland drag target requested payload");
+                send_when_writable(&self.loop_handle, write_pipe, payload);
+            }
             return;
-        };
-
-        if let Some(payload) = drag_session.payload.for_mime(&mime) {
-            tracing::debug!(mime, "Wayland drag target requested payload");
-            send_when_writable(&self.loop_handle, write_pipe, payload);
         }
+
+        let _ = self.send_clipboard_request(source, &mime, write_pipe);
     }
 
     fn cancelled(&mut self, _conn: &Connection, _qh: &QueueHandle<Self>, source: &WlDataSource) {
-        let Some(drag_session) = self.take_file_drag_session(source) else {
+        if let Some(drag_session) = self.take_file_drag_session(source) {
+            tracing::debug!(
+                session_id = %drag_session.session_id,
+                "Wayland file drag source cancelled"
+            );
+            self.emit_file_drag_source_event(WaylandFileDragSourceEvent::Cancelled(
+                drag_session.session_id,
+            ));
             return;
-        };
-        tracing::debug!(
-            session_id = %drag_session.session_id,
-            "Wayland file drag source cancelled"
-        );
-        self.emit_file_drag_source_event(WaylandFileDragSourceEvent::Cancelled(
-            drag_session.session_id,
-        ));
+        }
+
+        self.cancel_clipboard_source(source);
     }
 
     fn dnd_dropped(&mut self, _conn: &Connection, _qh: &QueueHandle<Self>, source: &WlDataSource) {
@@ -340,6 +364,42 @@ impl ProvidesRegistryState for WaylandFileDnd {
     }
 
     registry_handlers![smithay_client_toolkit::seat::SeatState];
+}
+
+impl Dispatch<WlKeyboard, ObjectId> for WaylandFileDnd {
+    fn event(
+        state: &mut Self,
+        _keyboard: &WlKeyboard,
+        event: wl_keyboard::Event,
+        seat_id: &ObjectId,
+        _conn: &Connection,
+        _qh: &QueueHandle<Self>,
+    ) {
+        let Some(seat_object) = state
+            .seat_objects
+            .iter_mut()
+            .find(|seat_object| seat_object.seat.id() == *seat_id)
+        else {
+            return;
+        };
+        match event {
+            wl_keyboard::Event::Enter { serial, .. } => {
+                seat_object.has_keyboard_focus = true;
+                seat_object.latest_serial = Some(serial);
+                state.latest_clipboard_seat = Some(seat_id.clone());
+            }
+            wl_keyboard::Event::Key { serial, .. }
+            | wl_keyboard::Event::Modifiers { serial, .. } => {
+                seat_object.latest_serial = Some(serial);
+                state.latest_clipboard_seat = Some(seat_id.clone());
+            }
+            wl_keyboard::Event::Leave { .. } => {
+                seat_object.has_keyboard_focus = false;
+                seat_object.latest_serial = None;
+            }
+            _ => {}
+        }
+    }
 }
 
 wayland_client::delegate_noop!(WaylandFileDnd: WlCompositor);

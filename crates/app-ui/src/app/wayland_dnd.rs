@@ -73,6 +73,12 @@ async fn render_wayland_drag_icon_offline(
 }
 
 impl FileBrowser {
+    pub(in crate::app) fn wayland_clipboard_controller(&self) -> Option<Arc<WaylandDndController>> {
+        self.wayland_dnd
+            .as_ref()
+            .map(|runtime| runtime.controller.clone())
+    }
+
     pub(in crate::app) fn accept_wayland_dnd_handle(
         &mut self,
         handle: Result<Option<WaylandDndWindowHandle>, String>,

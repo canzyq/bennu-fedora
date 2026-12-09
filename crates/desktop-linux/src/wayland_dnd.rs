@@ -1,3 +1,6 @@
+mod clipboard;
+#[cfg(test)]
+mod clipboard_tests;
 #[cfg(test)]
 mod connection_tests;
 mod drag_icon;
@@ -9,6 +12,8 @@ mod target_session;
 #[cfg(test)]
 mod tests;
 
+use clipboard::{ClipboardRead, ClipboardSourceSession, PendingClipboardCommand};
+pub use clipboard::{WaylandClipboardEntry, WaylandClipboardError};
 use drop_read::DropRead;
 use payload::DragPayload;
 
@@ -40,7 +45,7 @@ use wayland_client::backend::{Backend, ObjectId};
 use wayland_client::globals::registry_queue_init;
 use wayland_client::protocol::{
     wl_compositor::WlCompositor, wl_data_device::WlDataDevice, wl_data_device_manager::DndAction,
-    wl_pointer::WlPointer, wl_seat::WlSeat, wl_surface,
+    wl_keyboard::WlKeyboard, wl_pointer::WlPointer, wl_seat::WlSeat, wl_surface,
 };
 use wayland_client::{Connection, Proxy, QueueHandle};
 
@@ -193,6 +198,7 @@ pub fn spawn_wayland_file_dnd(
 }
 
 struct WaylandFileDnd {
+    conn: Connection,
     registry_state: RegistryState,
     seat_state: SeatState,
     compositor: WlCompositor,
@@ -201,8 +207,14 @@ struct WaylandFileDnd {
     drag_icon_pool: SlotPool,
     surface: wl_surface::WlSurface,
     seat_objects: Vec<SeatObject>,
+    latest_clipboard_seat: Option<ObjectId>,
     drag_sources: Vec<DragSession>,
+    clipboard_sources: Vec<ClipboardSourceSession>,
     drop_reads: Vec<DropRead>,
+    clipboard_reads: Vec<ClipboardRead>,
+    pending_clipboard_commands: Vec<PendingClipboardCommand>,
+    clipboard_idle_scheduled: bool,
+    next_clipboard_read_id: u64,
     active_drop_target: Option<ActiveDropTarget>,
     loop_handle: LoopHandle<'static, WaylandFileDnd>,
     pending_file_drag: Option<PendingFileDrag>,
@@ -214,7 +226,10 @@ struct WaylandFileDnd {
 struct SeatObject {
     seat: WlSeat,
     pointer: Option<WlPointer>,
+    keyboard: Option<WlKeyboard>,
     data_device: DataDevice,
+    has_keyboard_focus: bool,
+    latest_serial: Option<u32>,
 }
 
 impl SeatObject {
@@ -223,13 +238,26 @@ impl SeatObject {
             pointer.release();
         }
     }
+
+    fn release_keyboard(&mut self) {
+        self.has_keyboard_focus = false;
+        self.latest_serial = None;
+        if let Some(keyboard) = self
+            .keyboard
+            .take()
+            .filter(|keyboard| keyboard.version() >= 3)
+        {
+            keyboard.release();
+        }
+    }
 }
 
-/// seat 没了、线程退出时把指针和 seat 交还给服务端：连接是和窗口共用的，丢掉代理只在本进程这头
+/// seat 没了、线程退出时把指针、键盘和 seat 交还给服务端：连接是和窗口共用的，丢掉代理只在本进程这头
 /// 销毁，服务端的对象还在、事件照发（指针每动一下都多发一份）。数据设备 sctk 在 drop 时自己交还。
 impl Drop for SeatObject {
     fn drop(&mut self) {
         self.release_pointer();
+        self.release_keyboard();
         if self.seat.version() >= 5 {
             self.seat.release();
         }
@@ -282,7 +310,7 @@ fn run_wayland_file_dnd(
         registry_queue_init(&conn).map_err(|error| setup_error("registry", error))?;
     let qh = event_queue.handle();
     let mut event_loop = EventLoop::try_new().map_err(|error| setup_error("event-loop", error))?;
-    WaylandSource::new(conn, event_queue)
+    WaylandSource::new(conn.clone(), event_queue)
         .insert(event_loop.handle())
         .map_err(|error| setup_error("wayland-source", error))?;
 
@@ -298,6 +326,7 @@ fn run_wayland_file_dnd(
     let drag_icon_pool = SlotPool::new(INITIAL_DRAG_ICON_POOL_BYTES, &shm_state)
         .map_err(|error| setup_error("drag-icon-pool", error))?;
     let mut dnd = WaylandFileDnd {
+        conn,
         registry_state: RegistryState::new(&globals),
         seat_state: SeatState::new(&globals, &qh),
         compositor,
@@ -306,8 +335,14 @@ fn run_wayland_file_dnd(
         drag_icon_pool,
         surface,
         seat_objects: Vec::new(),
+        latest_clipboard_seat: None,
         drag_sources: Vec::new(),
+        clipboard_sources: Vec::new(),
         drop_reads: Vec::new(),
+        clipboard_reads: Vec::new(),
+        pending_clipboard_commands: Vec::new(),
+        clipboard_idle_scheduled: false,
+        next_clipboard_read_id: 1,
         active_drop_target: None,
         loop_handle: event_loop.handle(),
         pending_file_drag: None,
@@ -405,6 +440,15 @@ impl WaylandFileDnd {
                 }
                 self.start_pending_file_drag(qh);
             }
+            WaylandDndCommand::SetClipboard { entries, reply } => {
+                self.enqueue_clipboard_command(
+                    PendingClipboardCommand::Set { entries, reply },
+                    qh,
+                );
+            }
+            WaylandDndCommand::ReadClipboard { reply } => {
+                self.enqueue_clipboard_command(PendingClipboardCommand::Read { reply }, qh);
+            }
         }
     }
 
@@ -421,9 +465,24 @@ impl WaylandFileDnd {
         self.seat_objects.push(SeatObject {
             seat: seat.clone(),
             pointer: None,
+            keyboard: None,
             data_device,
+            has_keyboard_focus: false,
+            latest_serial: None,
         });
         self.seat_objects.len() - 1
+    }
+
+    fn record_pointer_serial_for_clipboard(&mut self, pointer: &WlPointer, serial: u32) {
+        let Some(seat_object) = self
+            .seat_objects
+            .iter_mut()
+            .find(|seat_object| seat_object.pointer.as_ref() == Some(pointer))
+        else {
+            return;
+        };
+        seat_object.latest_serial = Some(serial);
+        self.latest_clipboard_seat = Some(seat_object.seat.id());
     }
 
     fn data_device_for(&self, data_device: &WlDataDevice) -> Option<&DataDevice> {

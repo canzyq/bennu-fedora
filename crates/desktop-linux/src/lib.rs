@@ -52,9 +52,11 @@ pub use file_access::{
     FileAccessError,
 };
 pub use file_clipboard::{
-    parse_file_uri_list, parse_gnome_copied_files, read_desktop_clipboard, read_file_clipboard,
-    serialize_file_uri_list, serialize_gnome_copied_files, write_desktop_clipboard_text,
-    write_file_clipboard, ClipboardImage, DesktopClipboardContent, FileClipboardError,
+    parse_file_uri_list, parse_gnome_copied_files, read_desktop_clipboard,
+    read_desktop_clipboard_with_wayland, read_file_clipboard, serialize_file_uri_list,
+    serialize_gnome_copied_files, write_desktop_clipboard_text,
+    write_desktop_clipboard_text_with_wayland, write_file_clipboard,
+    write_file_clipboard_with_wayland, ClipboardImage, DesktopClipboardContent, FileClipboardError,
     FileClipboardOperation, FileClipboardPayloadError, FileClipboardSelection,
     GNOME_COPIED_FILES_MIME, URI_LIST_MIME,
 };
@@ -99,11 +101,11 @@ pub use terminal_emulators::{
 };
 pub use video_handoff::open_video_from;
 pub use wayland_dnd::{
-    spawn_wayland_file_dnd, WaylandDndCommandError, WaylandDndController, WaylandDndDropOrigin,
-    WaylandDndDropPosition, WaylandDndError, WaylandDndEvent, WaylandDndFileDrop,
-    WaylandDndWindowHandle, WaylandFileDragIcon, WaylandFileDragIconError,
-    WaylandFileDragSessionId, WaylandFileDragSourceEvent, WaylandFileDropTargetEvent,
-    WaylandFileDropTargetSessionId,
+    spawn_wayland_file_dnd, WaylandClipboardEntry, WaylandClipboardError, WaylandDndCommandError,
+    WaylandDndController, WaylandDndDropOrigin, WaylandDndDropPosition, WaylandDndError,
+    WaylandDndEvent, WaylandDndFileDrop, WaylandDndWindowHandle, WaylandFileDragIcon,
+    WaylandFileDragIconError, WaylandFileDragSessionId, WaylandFileDragSourceEvent,
+    WaylandFileDropTargetEvent, WaylandFileDropTargetSessionId,
 };
 pub use x11_dnd::{
     spawn_x11_file_dnd, X11DndController, X11DndDropPosition, X11DndEvent, X11DndFileDrop,

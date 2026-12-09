@@ -1,11 +1,13 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 use bennu_state::{BrowserSessionStore, StateDatabase, UserSettingsStore};
 use desktop_linux::{
-    installed_terminals, open_terminal_at_directory, open_url, read_desktop_clipboard,
-    write_file_clipboard, FileClipboardSelection, TerminalChoice,
+    installed_terminals, open_terminal_at_directory, open_url, read_desktop_clipboard_with_wayland,
+    write_file_clipboard_with_wayland, FileClipboardSelection, TerminalChoice,
+    WaylandDndController,
 };
 use file_core::{
     check_transfer_conflicts as check_core_transfer_conflicts,
@@ -343,10 +345,13 @@ pub(crate) fn open_new_window_command(directory: PathBuf) -> Task<Message> {
     )
 }
 
-pub(crate) fn write_file_clipboard_command(selection: FileClipboardSelection) -> Task<Message> {
+pub(crate) fn write_file_clipboard_command(
+    selection: FileClipboardSelection,
+    wayland_clipboard: Option<Arc<WaylandDndController>>,
+) -> Task<Message> {
     Task::perform(
         async move {
-            write_file_clipboard(selection)
+            write_file_clipboard_with_wayland(selection, wayland_clipboard)
                 .await
                 .map_err(|error| error.to_string())
         },
@@ -357,12 +362,13 @@ pub(crate) fn write_file_clipboard_command(selection: FileClipboardSelection) ->
 pub(crate) fn read_desktop_clipboard_command(
     paste_target: LandingFolder,
     fallback_operation: Option<PendingOperation>,
+    wayland_clipboard: Option<Arc<WaylandDndController>>,
 ) -> Task<Message> {
     let issued_target = paste_target;
     let issued_fallback = fallback_operation.clone();
     Task::perform(
         async move {
-            read_desktop_clipboard()
+            read_desktop_clipboard_with_wayland(wayland_clipboard)
                 .await
                 .map_err(|error| error.to_string())
         },

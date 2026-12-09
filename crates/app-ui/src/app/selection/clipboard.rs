@@ -37,11 +37,10 @@ impl FileBrowser {
             paths: paths.clone(),
             access,
         }));
-        write_file_clipboard_command(FileClipboardSelection::new(
-            FileClipboardOperation::Copy,
-            paths,
-            access,
-        ))
+        write_file_clipboard_command(
+            FileClipboardSelection::new(FileClipboardOperation::Copy, paths, access),
+            self.wayland_clipboard_controller(),
+        )
     }
 
     pub(in crate::app) fn move_selected(&mut self) -> Task<Message> {
@@ -58,11 +57,10 @@ impl FileBrowser {
             paths: paths.clone(),
             access,
         }));
-        write_file_clipboard_command(FileClipboardSelection::new(
-            FileClipboardOperation::Move,
-            paths,
-            access,
-        ))
+        write_file_clipboard_command(
+            FileClipboardSelection::new(FileClipboardOperation::Move, paths, access),
+            self.wayland_clipboard_controller(),
+        )
     }
 
     /// 活动标签里的东西以什么身份读写：以管理员身份看着的文件夹里的经 admin 后端。
@@ -372,7 +370,11 @@ impl FileBrowser {
         let Some(paste_target) = paste_target else {
             return Task::none();
         };
-        read_desktop_clipboard_command(paste_target, self.pending_operation.clone())
+        read_desktop_clipboard_command(
+            paste_target,
+            self.pending_operation.clone(),
+            self.wayland_clipboard_controller(),
+        )
     }
 
     pub(in crate::app) fn accept_file_clipboard_write(

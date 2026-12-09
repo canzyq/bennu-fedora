@@ -27,7 +27,7 @@ fn drag_payload_is_operation_neutral_and_uses_uri_list_line_endings() {
 
     let payload = DragPayload::new(&paths);
 
-    let expected = "file:///tmp/a%20b\r\nfile:///tmp/c\r\n";
+    let expected = b"file:///tmp/a%20b\r\nfile:///tmp/c\r\n".as_slice();
     assert_eq!(
         payload.for_mime(INTERNAL_FILE_DRAG_MIME).as_deref(),
         Some(expected)
@@ -130,6 +130,7 @@ fn controller_sends_identified_file_drag_command_to_worker_receiver() {
             assert_eq!(icon.height(), 1);
             assert_eq!(icon.premultiplied_rgba(), &[10, 20, 30, 255]);
         }
+        other => panic!("unexpected {other:?}"),
     }
 }
 
@@ -263,7 +264,7 @@ fn a_payload_bigger_than_the_pipe_is_written_while_the_same_thread_reads_it() {
     use super::payload::send_when_writable;
 
     // 拖到自己窗口里：读的那头和写的那头在同一个线程的事件循环里，写不能等读。
-    let payload: Arc<str> = "file:///tmp/a\r\n".repeat(64 * 1024).into();
+    let payload: Arc<[u8]> = "file:///tmp/a\r\n".repeat(64 * 1024).into_bytes().into();
     let (mut reader, writer) = std::io::pipe().unwrap();
     let mut event_loop = EventLoop::<()>::try_new().unwrap();
     send_when_writable(
@@ -281,5 +282,5 @@ fn a_payload_bigger_than_the_pipe_is_written_while_the_same_thread_reads_it() {
             count => received.extend_from_slice(&chunk[..count]),
         }
     }
-    assert_eq!(received, payload.as_bytes());
+    assert_eq!(received, payload.as_ref());
 }

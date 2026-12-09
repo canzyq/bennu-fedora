@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use desktop_linux::write_desktop_clipboard_text;
+use desktop_linux::write_desktop_clipboard_text_with_wayland;
 use file_core::entry_name_with_suffix;
 use iced::Task;
 
@@ -25,9 +25,12 @@ impl FileBrowser {
             return Task::none();
         }
         let text = copied_paths_text(paths);
-        Task::perform(write_desktop_clipboard_text(text), |write_outcome| {
-            Message::PathTextCopied(write_outcome.map_err(|error| error.to_string()))
-        })
+        Task::perform(
+            write_desktop_clipboard_text_with_wayland(text, self.wayland_clipboard_controller()),
+            |write_outcome| {
+                Message::PathTextCopied(write_outcome.map_err(|error| error.to_string()))
+            },
+        )
     }
 
     /// 「创建符号链接」:链接建在各自源父目录,名字按共享命名规则起名,

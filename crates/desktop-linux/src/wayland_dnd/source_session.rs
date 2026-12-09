@@ -5,6 +5,10 @@ use std::sync::{Arc, Mutex};
 
 use smithay_client_toolkit::reexports::calloop::channel::{self, Channel, Sender};
 use thiserror::Error;
+use tokio::sync::oneshot;
+
+use super::clipboard::{WaylandClipboardEntry, WaylandClipboardError};
+use crate::file_clipboard::DesktopClipboardContent;
 
 const MAX_FILE_DRAG_ICON_EDGE: u32 = 512;
 static NEXT_CONTROLLER_ID: AtomicU64 = AtomicU64::new(1);
@@ -115,6 +119,13 @@ pub enum WaylandDndCommand {
         paths: Vec<PathBuf>,
         icon: WaylandFileDragIcon,
     },
+    SetClipboard {
+        entries: Vec<WaylandClipboardEntry>,
+        reply: oneshot::Sender<Result<(), WaylandClipboardError>>,
+    },
+    ReadClipboard {
+        reply: oneshot::Sender<Result<Option<DesktopClipboardContent>, WaylandClipboardError>>,
+    },
 }
 
 #[derive(Debug)]
@@ -156,6 +167,31 @@ impl WaylandDndController {
             })
             .map_err(|_| WaylandDndCommandError::WorkerStopped)?;
         Ok(session_id)
+    }
+
+    pub async fn set_clipboard(
+        &self,
+        entries: Vec<WaylandClipboardEntry>,
+    ) -> Result<(), WaylandClipboardError> {
+        let (reply, received) = oneshot::channel();
+        self.command_sender
+            .send(WaylandDndCommand::SetClipboard { entries, reply })
+            .map_err(|_| WaylandClipboardError::WorkerStopped)?;
+        received
+            .await
+            .map_err(|_| WaylandClipboardError::WorkerStopped)?
+    }
+
+    pub async fn read_clipboard(
+        &self,
+    ) -> Result<Option<DesktopClipboardContent>, WaylandClipboardError> {
+        let (reply, received) = oneshot::channel();
+        self.command_sender
+            .send(WaylandDndCommand::ReadClipboard { reply })
+            .map_err(|_| WaylandClipboardError::WorkerStopped)?;
+        received
+            .await
+            .map_err(|_| WaylandClipboardError::WorkerStopped)?
     }
 
     pub(super) fn take_command_receiver(&self) -> Option<Channel<WaylandDndCommand>> {

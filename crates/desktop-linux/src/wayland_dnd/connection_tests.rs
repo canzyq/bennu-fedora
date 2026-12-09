@@ -32,6 +32,7 @@ const SURFACE_COMMIT: u16 = 6;
 const SURFACE_ENTER: u16 = 0;
 const SEAT_CAPABILITIES: u16 = 0;
 const SEAT_CAPABILITY_POINTER: u32 = 1;
+const SEAT_CAPABILITY_KEYBOARD: u32 = 2;
 
 /// 服务端这头每种对象还活着几个，和客户端绑了哪几份屏幕。
 #[derive(Default)]
@@ -104,7 +105,9 @@ impl GlobalHandler<()> for Tracked {
             let _ = handle.send_event(Message {
                 sender_id: object,
                 opcode: SEAT_CAPABILITIES,
-                args: smallvec![Argument::Uint(SEAT_CAPABILITY_POINTER)],
+                args: smallvec![Argument::Uint(
+                    SEAT_CAPABILITY_POINTER | SEAT_CAPABILITY_KEYBOARD
+                )],
             });
         }
         Arc::new(Tracked(self.0.clone()))
@@ -240,7 +243,9 @@ fn a_stopped_drag_and_drop_worker_leaves_nothing_behind_that_still_gets_events()
         events,
     )
     .unwrap();
-    server.wait_for("the worker's pointer", |seen| seen.live("wl_pointer") == 1);
+    server.wait_for("the worker's pointer and keyboard", |seen| {
+        seen.live("wl_pointer") == 1 && seen.live("wl_keyboard") == 1
+    });
 
     drop(runtime);
     // 句柄 drop 完线程就退完了（它那头的发送端也丢了）：之后关窗不会撞上还在跑的线程。
@@ -260,7 +265,7 @@ fn a_stopped_drag_and_drop_worker_leaves_nothing_behind_that_still_gets_events()
     );
     let seen = server.seen.lock().unwrap();
     assert_eq!(seen.live("wl_output"), 1, "only the window's own output");
-    for interface in ["wl_seat", "wl_pointer", "wl_data_device"] {
+    for interface in ["wl_seat", "wl_pointer", "wl_keyboard", "wl_data_device"] {
         assert_eq!(seen.live(interface), 0, "{interface} left behind");
     }
 }

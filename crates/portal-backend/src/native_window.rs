@@ -4,6 +4,8 @@
 //! 两样都借着窗口：Wayland 上用的是窗口库的连接和窗口的面，窗口一关就销毁了。所以都在这里办完或
 //! 由这里拿着，关窗先经过 [`close_window`] 把它们放掉（拖放线程等它退完），再关窗口。
 
+use std::sync::Arc;
+
 use desktop_linux::foreign_parent::{
     attach_to_foreign_parent, ForeignParent, ForeignParentLink, NativeWindow,
 };
@@ -23,16 +25,23 @@ use crate::{Message, PickerDaemon};
 pub(crate) struct NativeWindowState {
     /// 收拖进来的文件（起不来时没有，照样能挂父窗口）。
     _drops: Option<FileDndRuntime>,
+    /// Wayland 窗口的剪贴板控制器（与拖放共用同一线程、同一 `wl_data_device`）。
+    wayland_clipboard: Option<Arc<WaylandDndController>>,
     /// 挂在调用方窗口下面的关系：拿着直到窗口关掉。
     _parent: Option<ForeignParentLink>,
 }
 
 impl NativeWindowState {
+    pub(crate) fn wayland_clipboard(&self) -> Option<Arc<WaylandDndController>> {
+        self.wayland_clipboard.clone()
+    }
+
     /// 不带线程的拖放句柄：测试只看关窗时它有没有先被放掉。
     #[cfg(test)]
     pub(crate) fn without_thread() -> Self {
         Self {
             _drops: Some(FileDndRuntime::without_thread()),
+            wayland_clipboard: None,
             _parent: None,
         }
     }
@@ -81,17 +90,18 @@ pub(crate) fn native_window_loaded(
             None
         }
     });
-    let (drops, dropped) = match receive_drops(window, native) {
-        Ok((drops, dropped)) => (Some(drops), dropped),
+    let (drops, wayland_clipboard, dropped) = match receive_drops(window, native) {
+        Ok((drops, wayland_clipboard, dropped)) => (Some(drops), wayland_clipboard, dropped),
         Err(error) => {
             tracing::warn!(%error, "选择窗收不了拖进来的文件");
-            (None, Task::none())
+            (None, None, Task::none())
         }
     };
     daemon.natives.insert(
         window,
         NativeWindowState {
             _drops: drops,
+            wayland_clipboard,
             _parent: parent,
         },
     );
@@ -103,13 +113,14 @@ pub(crate) fn native_window_loaded(
 fn receive_drops(
     window: window::Id,
     native: NativeWindow,
-) -> Result<(FileDndRuntime, Task<Message>), String> {
-    let (drops, payloads) = match native {
+) -> Result<(FileDndRuntime, Option<Arc<WaylandDndController>>, Task<Message>), String> {
+    let (drops, wayland_clipboard, payloads) = match native {
         NativeWindow::Wayland(handle) => {
             let (events, received) = tokio::sync::mpsc::unbounded_channel();
+            let controller = WaylandDndController::new();
             let drops = desktop_linux::spawn_wayland_file_dnd(
                 handle,
-                WaylandDndController::new(),
+                controller.clone(),
                 DropAcceptance::FilesOnly,
                 events,
             )
@@ -120,7 +131,7 @@ fn receive_drops(
                     _ => None,
                 }
             });
-            (drops, payloads.boxed())
+            (drops, Some(controller), payloads.boxed())
         }
         NativeWindow::X11(handle) => {
             let (events, received) = tokio::sync::mpsc::unbounded_channel();
@@ -138,7 +149,7 @@ fn receive_drops(
                     _ => None,
                 }
             });
-            (drops, payloads.boxed())
+            (drops, None, payloads.boxed())
         }
     };
     let dropped = payloads.filter_map(move |payload| async move {
@@ -153,7 +164,7 @@ fn receive_drops(
         (!items.is_empty())
             .then(|| Message::Session(window, SessionMessage::ItemsDropped { items }))
     });
-    Ok((drops, Task::stream(dropped)))
+    Ok((drops, wayland_clipboard, Task::stream(dropped)))
 }
 
 fn received_events<Event: Send + 'static>(

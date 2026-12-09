@@ -6,6 +6,8 @@
 
 English | [简体中文](README.zh-CN.md)
 
+The source code originates from https://github.com/nsjsv/Bennu. I continue to support the contributions made by the original project team; this project merely addresses bugs to ensure compatibility with Fedora.
+
 **A Linux file manager that takes file operations seriously**
 
 Written in Rust and built around multi-column browsing, background tasks, indexed search, and content previews.

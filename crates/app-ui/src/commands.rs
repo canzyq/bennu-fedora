@@ -5,9 +5,10 @@ use std::time::Duration;
 
 use bennu_state::{BrowserSessionStore, StateDatabase, UserSettingsStore};
 use desktop_linux::{
-    installed_terminals, open_terminal_at_directory, open_url, read_desktop_clipboard_with_wayland,
-    write_file_clipboard_with_wayland, FileClipboardSelection, TerminalChoice,
-    WaylandDndController,
+    installed_terminals, is_application_desktop_entry, is_native_executable, launch_desktop_entry,
+    launch_executable, launch_executable_in_terminal, open_terminal_at_directory, open_url,
+    read_desktop_clipboard_with_wayland, write_file_clipboard_with_wayland, FileClipboardSelection,
+    TerminalChoice, WaylandDndController,
 };
 use file_core::{
     check_transfer_conflicts as check_core_transfer_conflicts,
@@ -265,16 +266,81 @@ pub(crate) fn open_file_command(path: PathBuf, terminal: TerminalChoice) -> Task
         );
     }
 
+    /// 区分「按默认程序打开」与「直接启动可执行/快捷方式」：前者失败时弹「打开方式」，后者直接报启动错误。
+    enum OpenFileTaskOutcome {
+        OpenedWithProgram(Result<(), String>),
+        LaunchedExecutable(Result<(), String>),
+    }
+
     let opened_path = path.clone();
     Task::perform(
         async move {
-            // 拖网址存成的链接文件：把网址交给浏览器，不让 .desktop 的默认程序去处理它。
-            if let Some(url) = web_link_file(&path).await {
-                return open_url(&url).await.map_err(|error| error.to_string());
+            // `.desktop` 快捷方式：网址链接交给浏览器，应用快捷方式（Type=Application）直接启动。
+            match desktop_entry_action(&path).await {
+                Some(DesktopEntryAction::WebLink(url)) => {
+                    return OpenFileTaskOutcome::OpenedWithProgram(
+                        open_url(&url).await.map_err(|error| error.to_string()),
+                    );
+                }
+                Some(DesktopEntryAction::Application) => {
+                    return OpenFileTaskOutcome::LaunchedExecutable(
+                        launch_desktop_entry(&path, &terminal)
+                            .await
+                            .map_err(|error| error.to_string()),
+                    );
+                }
+                None => {}
             }
-            open_with_default_program(path, &terminal).await
+            // 原生可执行二进制（如 ELF / PIE / AppImage）：直接运行而不是按 MIME 找打开方式。
+            let check_path = path.clone();
+            let native_executable =
+                tokio::task::spawn_blocking(move || is_native_executable(&check_path))
+                    .await
+                    .unwrap_or(false);
+            if native_executable {
+                return OpenFileTaskOutcome::LaunchedExecutable(
+                    launch_executable(&path)
+                        .await
+                        .map_err(|error| error.to_string()),
+                );
+            }
+            OpenFileTaskOutcome::OpenedWithProgram(open_with_default_program(path, &terminal).await)
         },
-        move |result| Message::OpenFileFinished(opened_path.clone(), result),
+        move |outcome| match outcome {
+            OpenFileTaskOutcome::OpenedWithProgram(result) => {
+                Message::OpenFileFinished(opened_path.clone(), result)
+            }
+            OpenFileTaskOutcome::LaunchedExecutable(result) => {
+                Message::ExecutableLaunchFinished(result)
+            }
+        },
+    )
+}
+
+/// 右键「运行」：直接拉起本地可执行脚本或程序（失败走全局启动错误提示）。
+pub(crate) fn run_executable_command(path: PathBuf) -> Task<Message> {
+    Task::perform(
+        async move {
+            launch_executable(&path)
+                .await
+                .map_err(|error| error.to_string())
+        },
+        Message::ExecutableLaunchFinished,
+    )
+}
+
+/// 右键「在终端中运行」：在用户配置的外部终端里运行本地脚本或可执行程序。
+pub(crate) fn run_executable_in_terminal_command(
+    path: PathBuf,
+    terminal: TerminalChoice,
+) -> Task<Message> {
+    Task::perform(
+        async move {
+            launch_executable_in_terminal(&path, &terminal)
+                .await
+                .map_err(|error| error.to_string())
+        },
+        Message::ExecutableLaunchFinished,
     )
 }
 
@@ -291,18 +357,27 @@ pub(crate) fn open_video_from_command(
     )
 }
 
-/// 链接文件里的网址（见 `desktop_linux::web_link_of_desktop_entry`）；别的文件、太大的不算。
-async fn web_link_file(path: &Path) -> Option<String> {
-    const MAX_LINK_FILE_BYTES: u64 = 64 * 1024;
+enum DesktopEntryAction {
+    WebLink(String),
+    Application,
+}
+
+/// 识别 `.desktop` 文件的打开行为：网址链接（`Type=Link`）或应用快捷方式（`Type=Application`）；
+/// 别的文件、太大的或格式不对的不算。
+async fn desktop_entry_action(path: &Path) -> Option<DesktopEntryAction> {
+    const MAX_DESKTOP_FILE_BYTES: u64 = 64 * 1024;
     if path.extension().and_then(|extension| extension.to_str()) != Some("desktop") {
         return None;
     }
     let metadata = tokio::fs::metadata(path).await.ok()?;
-    if !metadata.is_file() || metadata.len() > MAX_LINK_FILE_BYTES {
+    if !metadata.is_file() || metadata.len() > MAX_DESKTOP_FILE_BYTES {
         return None;
     }
     let text = tokio::fs::read_to_string(path).await.ok()?;
-    desktop_linux::web_link_of_desktop_entry(&text)
+    if let Some(url) = desktop_linux::web_link_of_desktop_entry(&text) {
+        return Some(DesktopEntryAction::WebLink(url));
+    }
+    is_application_desktop_entry(&text).then_some(DesktopEntryAction::Application)
 }
 
 pub(crate) fn installed_terminals_command() -> Task<Message> {

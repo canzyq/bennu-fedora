@@ -139,12 +139,15 @@ impl FileBrowser {
                 self.request_open_with_after_default_open_failed(path, error)
             }
             Message::OpenWith(message) => self.update_open_with(message),
-            Message::OpenTerminalFinished(Ok(())) | Message::NewWindowOpenFinished(Ok(())) => {
+            Message::OpenTerminalFinished(Ok(()))
+            | Message::NewWindowOpenFinished(Ok(()))
+            | Message::ExecutableLaunchFinished(Ok(())) => {
                 self.retract_global_error(GlobalErrorSource::Launch);
                 Task::none()
             }
             Message::OpenTerminalFinished(Err(error))
-            | Message::NewWindowOpenFinished(Err(error)) => {
+            | Message::NewWindowOpenFinished(Err(error))
+            | Message::ExecutableLaunchFinished(Err(error)) => {
                 self.show_global_error_from(GlobalErrorSource::Launch, error);
                 Task::none()
             }
@@ -1068,6 +1071,21 @@ impl FileBrowser {
             ]),
             Message::OpenPath(path) => {
                 Task::batch([self.commit_rename_if_active(), self.open_path(path)])
+            }
+            Message::RunExecutable(path) => {
+                self.context_menu = None;
+                Task::batch([
+                    self.commit_rename_if_active(),
+                    crate::commands::run_executable_command(path),
+                ])
+            }
+            Message::RunExecutableInTerminal(path) => {
+                self.context_menu = None;
+                let terminal = self.terminal_emulator.clone();
+                Task::batch([
+                    self.commit_rename_if_active(),
+                    crate::commands::run_executable_in_terminal_command(path, terminal),
+                ])
             }
             Message::SmartExtractSelected => self.smart_extract_selected(),
             Message::ExtractSelectedToArchiveFolder => self.extract_selected_to_archive_folder(),

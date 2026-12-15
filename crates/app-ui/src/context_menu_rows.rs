@@ -108,6 +108,8 @@ impl MenuRow {
 fn item_section(item: FileAreaMenuItem) -> MenuSection {
     match item {
         FileAreaMenuItem::Open
+        | FileAreaMenuItem::Run
+        | FileAreaMenuItem::RunInTerminal
         | FileAreaMenuItem::OpenContainingFolder
         | FileAreaMenuItem::OpenWith
         | FileAreaMenuItem::OpenAsAdministrator
@@ -334,6 +336,14 @@ fn item_row(
             IconSymbol::Folder,
             Some(A::OpenSelected),
             Message::OpenPath(path.clone()),
+        ),
+        (FileAreaMenuItem::Run, Some(path)) => {
+            row(item.icon(), None, Message::RunExecutable(path.clone()))
+        }
+        (FileAreaMenuItem::RunInTerminal, Some(path)) => row(
+            item.icon(),
+            None,
+            Message::RunExecutableInTerminal(path.clone()),
         ),
         (FileAreaMenuItem::OpenContainingFolder, Some(path)) => row(
             item.icon(),

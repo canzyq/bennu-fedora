@@ -128,6 +128,118 @@ pub async fn default_application(
     Ok(application)
 }
 
+/// 判断 `.desktop` 文本内容是否是可启动的应用快捷方式（`Type=Application` 且带有非空 `Exec`）。
+pub fn is_application_desktop_entry(text: &str) -> bool {
+    let Ok(file) = DesktopFile::parse(text) else {
+        return false;
+    };
+    file.value(DESKTOP_ENTRY, "Type").as_deref() == Some("Application")
+        && file
+            .value(DESKTOP_ENTRY, "Exec")
+            .is_some_and(|exec| !exec.trim().is_empty())
+}
+
+/// 启动本地 `.desktop` 应用快捷方式（`Type=Application`）：遵守 `Exec`、`Path`、`Terminal` 键；
+/// 若 `Exec` 的程序不在 `PATH` 中，会尝试在 `.desktop` 所在目录寻找同名可执行文件（兼容解压包里的便携快捷方式）。
+pub async fn launch_desktop_entry(
+    path: impl AsRef<Path>,
+    terminal: &TerminalChoice,
+) -> Result<(), OpenError> {
+    let path = path.as_ref().to_path_buf();
+    let terminal = terminal.clone();
+    run_on_gio_thread(move |_| async move {
+        let fallback_name = path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| path.display().to_string());
+        let key_file = glib::KeyFile::new();
+        key_file
+            .load_from_file(&path, glib::KeyFileFlags::KEEP_TRANSLATIONS)
+            .map_err(|error| OpenError::Launch {
+                application: fallback_name.clone(),
+                reason: error.message().to_owned(),
+            })?;
+        let display_name = key_file
+            .string(DESKTOP_ENTRY, "Name")
+            .map(String::from)
+            .unwrap_or_else(|_| fallback_name.clone());
+        let not_started = |reason: String| OpenError::Launch {
+            application: display_name.clone(),
+            reason,
+        };
+        let app = match DesktopAppInfo::from_keyfile(&key_file) {
+            Some(app) => app,
+            None => {
+                if resolve_sibling_exec(&key_file, &path) {
+                    DesktopAppInfo::from_keyfile(&key_file)
+                        .ok_or_else(|| not_started("the desktop entry is not usable".to_owned()))?
+                } else {
+                    return Err(not_started(
+                        "the program specified in Exec was not found".to_owned(),
+                    ));
+                }
+            }
+        };
+        // `Terminal=true` 的快捷方式改用用户设置的终端包装 `Exec`，避免依赖 GLib 内置写死的终端名单。
+        let app = if app.boolean("Terminal") {
+            let prefix = terminal_prefix(&display_name, &terminal)?;
+            let exec = key_file
+                .string(DESKTOP_ENTRY, "Exec")
+                .map_err(|error| not_started(error.message().to_owned()))?;
+            key_file.set_string(DESKTOP_ENTRY, "Exec", &format!("{prefix} {exec}"));
+            key_file.set_boolean(DESKTOP_ENTRY, "Terminal", false);
+            DesktopAppInfo::from_keyfile(&key_file)
+                .ok_or_else(|| not_started("the desktop entry is not usable".to_owned()))?
+        } else {
+            app
+        };
+        launch(&app, &[])
+    })
+    .await?
+}
+
+/// 当 `.desktop` 里的 `Exec` 写着相对名（例如解压目录里的 `blender` 或 `./blender`）而它不在 `PATH`
+/// 时，检查 `.desktop` 同目录是否存在可执行文件，存在则改写成绝对路径并补上默认工作目录 `Path`。
+fn resolve_sibling_exec(key_file: &glib::KeyFile, desktop_path: &Path) -> bool {
+    let Some(parent) = desktop_path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+    else {
+        return false;
+    };
+    let Ok(exec) = key_file.string(DESKTOP_ENTRY, "Exec") else {
+        return false;
+    };
+    let Ok(arguments) = split_command_line(&exec) else {
+        return false;
+    };
+    let Some((program, rest)) = arguments.split_first() else {
+        return false;
+    };
+    if Path::new(program).is_absolute() {
+        return false;
+    }
+    let sibling = parent.join(program);
+    let is_exec = std::fs::metadata(&sibling).is_ok_and(|metadata| metadata.is_file())
+        && rustix::fs::access(&sibling, rustix::fs::Access::EXEC_OK).is_ok();
+    if !is_exec {
+        return false;
+    }
+    let mut rebuilt = vec![command_argument(&sibling.to_string_lossy())];
+    for argument in rest {
+        // 无目标文件直接启动快捷方式时，文件/URL 字段码按 Desktop Entry 规范省略。
+        if matches!(argument.as_str(), "%f" | "%F" | "%u" | "%U") {
+            continue;
+        }
+        rebuilt.push(command_argument(argument));
+    }
+    key_file.set_string(DESKTOP_ENTRY, "Exec", &rebuilt.join(" "));
+    if key_file.string(DESKTOP_ENTRY, "Path").is_err() {
+        key_file.set_string(DESKTOP_ENTRY, "Path", &parent.to_string_lossy());
+    }
+    true
+}
+
 /// 用 `mime_type` 的默认程序打开 `path`。
 pub async fn open_path(
     path: impl AsRef<Path>,

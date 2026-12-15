@@ -22,6 +22,7 @@ impl FileBrowser {
         let can_open_as_administrator = self.can_open_as_administrator(&path);
         let can_browse_archive =
             file_core::archive_kind_for_path(&path) == Some(file_core::ArchiveKind::Container);
+        let (can_run, can_run_in_terminal) = self.executable_menu_availability(&path);
         FileContextMenuState {
             place: self.file_menu_place(),
             target_kind: self.file_menu_target_kind(&path),
@@ -33,6 +34,8 @@ impl FileBrowser {
                 can_convert: self.selection_has_convertible_file(),
                 can_open_as_administrator,
                 can_browse_archive,
+                can_run,
+                can_run_in_terminal,
             },
             delete_action: self.file_delete_action_for_selection(),
             position,
@@ -105,5 +108,26 @@ impl FileBrowser {
                 rustix::fs::Access::READ_OK | rustix::fs::Access::EXEC_OK,
             )
             .is_err()
+    }
+
+    /// 本地普通文件上的运行菜单门控：可执行脚本（`+x` + `#!`）显示「运行」与「在终端中运行」，
+    /// 原生可执行二进制（双击已直接运行）额外显示「在终端中运行」。回收站、包内、远程与管理员目录不显示。
+    fn executable_menu_availability(&self, path: &Path) -> (bool, bool) {
+        if !matches!(
+            self.tab().location,
+            BrowserLocation::Directory(_) | BrowserLocation::Search(_)
+        ) || self.current_directory_is_inside_archive()
+            || self.path_is_remote_mount(path)
+            || self.followed_entry_kind(path) != Some(FileKind::File)
+        {
+            return (false, false);
+        }
+        if desktop_linux::is_executable_script(path) {
+            return (true, true);
+        }
+        if desktop_linux::is_native_executable(path) {
+            return (false, true);
+        }
+        (false, false)
     }
 }

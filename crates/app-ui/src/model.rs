@@ -354,6 +354,8 @@ pub(crate) enum Message {
     TrashLoaded(u64, Result<TrashScan, String>),
     TrashWarningsToggled,
     OpenFileFinished(PathBuf, Result<(), String>),
+    /// 直接运行本地可执行程序、脚本或 `.desktop` 应用快捷方式的结果（失败只提示错误，不弹「打开方式」）。
+    ExecutableLaunchFinished(Result<(), String>),
     OpenWith(crate::app::open_with::OpenWithMessage),
     OpenTerminalFinished(Result<(), String>),
     NewWindowOpenFinished(Result<(), String>),
@@ -771,6 +773,10 @@ pub(crate) enum Message {
     TabFileDropHoverElapsed(TabDropHover),
     NavigateTo(PathBuf),
     OpenPath(PathBuf),
+    /// 右键「运行」：直接运行本地可执行脚本。
+    RunExecutable(PathBuf),
+    /// 右键「在终端中运行」：在配置的外部终端中运行本地脚本或可执行程序。
+    RunExecutableInTerminal(PathBuf),
     /// 右键「智能解压到当前文件夹」。
     SmartExtractSelected,
     /// 右键「解压到 <包名>/」：在归档旁新建包名文件夹后逐个解压。

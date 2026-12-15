@@ -6,6 +6,10 @@ use bennu_theme::icons::IconSymbol;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum FileAreaMenuItem {
     Open,
+    /// 可执行脚本（带 `+x` 与 `#!`）：双击仍用文本编辑器打开，从这里直接运行。
+    Run,
+    /// 可执行脚本或原生可执行程序：在用户配置的终端中运行。
+    RunInTerminal,
     /// 只在搜索结果里有意义：打开结果所在的文件夹并选中它。
     OpenContainingFolder,
     /// 解压一组的入口：点它就是智能解压，悬停展开下面几项。
@@ -46,8 +50,10 @@ pub(crate) enum FileAreaMenuItem {
     Actions,
 }
 
-pub(crate) const FILE_ENTRY_MENU_ITEMS: [FileAreaMenuItem; 30] = [
+pub(crate) const FILE_ENTRY_MENU_ITEMS: [FileAreaMenuItem; 32] = [
     FileAreaMenuItem::Open,
+    FileAreaMenuItem::Run,
+    FileAreaMenuItem::RunInTerminal,
     FileAreaMenuItem::OpenContainingFolder,
     FileAreaMenuItem::SmartExtractHere,
     FileAreaMenuItem::ExtractToArchiveFolder,
@@ -148,6 +154,8 @@ impl FileAreaMenuItem {
     pub(crate) fn label(self) -> String {
         match self {
             Self::Open => tr!("Open"),
+            Self::Run => tr!("Run"),
+            Self::RunInTerminal => tr!("Run in Terminal"),
             Self::OpenContainingFolder => tr!("Open Containing Folder"),
             Self::SmartExtractHere => tr!("Smart Extract Here"),
             Self::ExtractToArchiveFolder => tr!("Extract to Archive Folder"),
@@ -183,6 +191,8 @@ impl FileAreaMenuItem {
     pub(super) fn config_value(self) -> &'static str {
         match self {
             Self::Open => "open",
+            Self::Run => "run",
+            Self::RunInTerminal => "run_in_terminal",
             Self::OpenContainingFolder => "open_containing_folder",
             Self::SmartExtractHere => "smart_extract_here",
             Self::ExtractToArchiveFolder => "extract_to_archive_folder",
@@ -218,6 +228,8 @@ impl FileAreaMenuItem {
     pub(super) fn from_config_value(value: &str) -> Option<Self> {
         Some(match value {
             "open" => Self::Open,
+            "run" => Self::Run,
+            "run_in_terminal" => Self::RunInTerminal,
             "open_containing_folder" => Self::OpenContainingFolder,
             "smart_extract_here" => Self::SmartExtractHere,
             "extract_to_archive_folder" => Self::ExtractToArchiveFolder,
@@ -260,6 +272,8 @@ impl FileAreaMenuItem {
     pub(crate) fn icon(self) -> IconSymbol {
         match self {
             Self::Open => IconSymbol::Folder,
+            Self::Run => IconSymbol::Play,
+            Self::RunInTerminal => IconSymbol::Terminal,
             Self::OpenContainingFolder => IconSymbol::FolderOpen,
             Self::SmartExtractHere | Self::ExtractToArchiveFolder => IconSymbol::FileArchive,
             Self::ExtractTo => IconSymbol::FolderOpen,

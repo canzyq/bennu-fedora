@@ -268,6 +268,8 @@ pub(super) const ENTRIES: &[(&str, &str)] = &[
     ("%1 folders", "%1 个文件夹"),
     ("%1 folders, %2 files", "%1 个文件夹，%2 个文件"),
     ("Open With", "打开方式"),
+    ("Run", "运行"),
+    ("Run in Terminal", "在终端中运行"),
     ("Open %1 Items", "打开 %1 个项目"),
     ("Default open failed: %1", "默认打开失败：%1"),
     ("Loading applications...", "正在读取程序..."),

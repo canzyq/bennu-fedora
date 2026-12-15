@@ -34,8 +34,9 @@ pub use admin_files::{
 };
 pub use applications::{
     application_icon_file, applications_for_type, command_argument, default_application,
-    default_openings, open_path, open_paths_with, other_applications, Application, ApplicationIcon,
-    ApplicationLaunch, CommandHost, DefaultOpening, DefaultOpenings, TypeApplications,
+    default_openings, is_application_desktop_entry, launch_desktop_entry, open_path,
+    open_paths_with, other_applications, Application, ApplicationIcon, ApplicationLaunch,
+    CommandHost, DefaultOpening, DefaultOpenings, TypeApplications,
 };
 pub use desktop_notifications::{publish_desktop_notification, DesktopNotificationError};
 pub use display_renderer::{
@@ -82,7 +83,10 @@ pub use network_secrets::{
     clear_network_connection_credentials, lookup_network_connection_credentials,
     store_network_connection_credentials, NetworkSecretError,
 };
-pub use open::{open_terminal_at_directory, open_url, OpenError, UrlOpenError};
+pub use open::{
+    is_executable_script, is_native_executable, launch_executable, launch_executable_in_terminal,
+    open_terminal_at_directory, open_url, OpenError, UrlOpenError,
+};
 pub use running_bennu::{
     bennu_is_running, files_received_by_running_bennu, shown_folders_of_running_bennu,
     ShownFoldersReply,

@@ -147,6 +147,10 @@ pub(crate) struct SelectionMenuAvailability {
     pub(crate) can_open_as_administrator: bool,
     /// 点中的是外壳格式的压缩包（安装包、电子书……）：双击不进去，菜单给「查看归档内容」。
     pub(crate) can_browse_archive: bool,
+    /// 点中的是本地可执行脚本（带 `+x` 与 `#!`）：双击用编辑器打开，右键提供「运行」。
+    pub(crate) can_run: bool,
+    /// 点中的是本地可执行脚本或原生可执行程序：右键提供「在终端中运行」。
+    pub(crate) can_run_in_terminal: bool,
 }
 
 /// 菜单布局的存储无关形态:8 页 × 有序 (id, visible)。由 config 层与 Stored 结构互转。
@@ -266,6 +270,8 @@ impl ContextMenuPreferences {
                     FileAreaMenuItem::ConvertFormat => selection.can_convert,
                     FileAreaMenuItem::OpenAsAdministrator => selection.can_open_as_administrator,
                     FileAreaMenuItem::BrowseArchive => selection.can_browse_archive,
+                    FileAreaMenuItem::Run => selection.can_run,
+                    FileAreaMenuItem::RunInTerminal => selection.can_run_in_terminal,
                     FileAreaMenuItem::OpenContainingFolder => place == FileMenuPlace::SearchResults,
                     FileAreaMenuItem::Paste
                     | FileAreaMenuItem::NewEntry

@@ -347,4 +347,22 @@ mod tests {
         assert!(browser.sidebar_resize_drag.is_none());
         assert!(browser.column_resize_drag.is_none());
     }
+
+    #[test]
+    fn executable_launch_failure_reports_error_without_opening_open_with() {
+        let (mut browser, _) = FileBrowser::new(ui_thread_startup_config());
+
+        let _ = browser.update(Message::ExecutableLaunchFinished(Err(
+            "could not start blender: permission denied".to_owned(),
+        )));
+
+        assert!(browser.open_with.is_none());
+        assert_eq!(
+            browser.current_error(),
+            Some("could not start blender: permission denied")
+        );
+
+        let _ = browser.update(Message::ExecutableLaunchFinished(Ok(())));
+        assert!(browser.current_error().is_none());
+    }
 }

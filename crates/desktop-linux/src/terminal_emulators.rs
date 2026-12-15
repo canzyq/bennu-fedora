@@ -341,6 +341,31 @@ impl TerminalLauncher {
         command
     }
 
+    /// 在终端里直接运行一个可执行文件或脚本（工作目录设为它所在目录）。
+    pub(crate) fn run_command(&self, executable: &Path) -> Command {
+        let mut command = self.terminal_command();
+        if let Some(parent) = executable
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+        {
+            if let Some(argument) = &self.directory_argument {
+                if argument.ends_with('=') {
+                    let mut joined = OsString::from(argument);
+                    joined.push(parent);
+                    command.arg(joined);
+                } else {
+                    command.arg(argument).arg(parent);
+                }
+            }
+            command.current_dir(parent);
+        }
+        if let Some(exec_argument) = &self.exec_argument {
+            command.arg(exec_argument);
+        }
+        command.arg(executable);
+        command
+    }
+
     /// 在终端里运行命令时写在命令前面的部分，`Exec` 的写法。
     pub(crate) fn exec_prefix(&self) -> String {
         std::iter::once(&self.program)

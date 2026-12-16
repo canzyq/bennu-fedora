@@ -1354,6 +1354,32 @@ fn unpinned_preview_closes_when_preview_window_unfocuses() {
 }
 
 #[test]
+fn dragging_and_resizing_unpinned_preview_window_survives_compositor_unfocus() {
+    let (mut browser, _) = FileBrowser::new(config::default_user_config());
+    let preview_window = window::Id::unique();
+    browser.preview_engine.preview_window = Some(preview_window);
+
+    // 拖动预览窗顶栏时，合成器会先发 Unfocused，不应关闭未钉住的预览窗。
+    drop(browser.update(Message::WindowDragRequested(preview_window)));
+    drop(browser.update(Message::WindowUnfocused(preview_window)));
+    assert_eq!(browser.preview_engine.preview_window, Some(preview_window));
+
+    // 松手后焦点回到预览窗，保护解除；再次拖动缩放边缘同样不关闭。
+    drop(browser.update(Message::WindowFocused(preview_window)));
+    drop(browser.update(Message::WindowResizeRequested(
+        preview_window,
+        window::Direction::SouthEast,
+    )));
+    drop(browser.update(Message::WindowUnfocused(preview_window)));
+    assert_eq!(browser.preview_engine.preview_window, Some(preview_window));
+
+    // 缩放结束焦点回到预览窗后，真正切去别的窗口仍会按未钉住语义自动关闭。
+    drop(browser.update(Message::WindowFocused(preview_window)));
+    drop(browser.update(Message::WindowUnfocused(preview_window)));
+    assert!(browser.preview_engine.preview_window.is_none());
+}
+
+#[test]
 fn selecting_settings_category_clears_open_subpage() {
     let (mut browser, _) = FileBrowser::new(config::default_user_config());
     browser.selected_settings_category = SettingsCategory::About;

@@ -59,17 +59,21 @@ impl FileBrowser {
         Task::none()
     }
 
-    pub(super) fn start_window_drag(&self, window: window::Id) -> Task<Message> {
+    pub(super) fn start_window_drag(&mut self, window: window::Id) -> Task<Message> {
+        self.preview_engine.begin_preview_window_move(window);
         window::drag(window)
     }
 
     pub(super) fn start_window_resize(
-        &self,
+        &mut self,
         window: window::Id,
         direction: window::Direction,
     ) -> Task<Message> {
         match self.window_frame_state(window) {
-            WindowFrameState::Restored => window::drag_resize(window, direction),
+            WindowFrameState::Restored => {
+                self.preview_engine.begin_preview_window_move(window);
+                window::drag_resize(window, direction)
+            }
             WindowFrameState::Maximized => Task::none(),
         }
     }

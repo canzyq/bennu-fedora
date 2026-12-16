@@ -193,7 +193,10 @@ fn update(daemon: &mut PickerDaemon, message: Message) -> Task<Message> {
         Message::WindowControl { window, kind } => {
             window_frames::handle_window_control(daemon, window, kind)
         }
-        Message::WindowDragRequested { window } => window::drag(window),
+        Message::WindowDragRequested { window } => {
+            daemon.preview.engine.begin_preview_window_move(window);
+            window::drag(window)
+        }
         Message::WindowResizeEdgePressed { window, direction } => {
             window_frames::handle_resize_edge_pressed(daemon, window, direction)
         }
@@ -237,9 +240,9 @@ fn update(daemon: &mut PickerDaemon, message: Message) -> Task<Message> {
             None => preview_host::handle_window_resized(daemon, window, width, height),
         },
         Message::WindowFocused(window) => {
-            // 预览窗 Esc 分层/失焦关闭（步骤 3）读这份焦点簿记。
+            // 预览窗 Esc 分层/失焦关闭（步骤 3）读这份焦点簿记；同时解除预览窗拖动失焦保护。
             daemon.preview.focused_window = Some(window);
-            Task::none()
+            daemon.preview.handle_window_focused(window)
         }
         Message::WindowUnfocused(window) => {
             // 只清匹配来源的焦点：迟到的离开事件不得清掉新窗口焦点。

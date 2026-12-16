@@ -103,6 +103,8 @@ pub struct PreviewEngine {
     pub image_viewports: ImageViewports,
     pub preview_window_initial_controls_generation: u64,
     pub preview_window: Option<Id>,
+    /// 原生拖动/缩放预览窗口时的失焦保护状态：避免合成器接管键鼠发出的 `Unfocused` 误关预览窗。
+    preview_window_move_guard: windows::PreviewWindowMoveGuard,
     /// 预览窗口挂在哪个窗口下面：app-ui 是主窗口；portal 是请求预览的那个选择窗口，关预览后焦点
     /// 也回到它。
     pub owner_window: Option<Id>,
@@ -200,6 +202,7 @@ impl PreviewEngine {
             image_viewports: ImageViewports::default(),
             preview_window_initial_controls_generation: 0,
             preview_window: None,
+            preview_window_move_guard: windows::PreviewWindowMoveGuard::default(),
             owner_window: None,
             pending_preview_thumbnail_display: None,
             preview_load_surface: PreviewLoadSurface::StandaloneWindow,

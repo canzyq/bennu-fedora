@@ -70,12 +70,15 @@ pub(crate) fn handle_window_control(
 }
 
 pub(crate) fn handle_resize_edge_pressed(
-    daemon: &PickerDaemon,
+    daemon: &mut PickerDaemon,
     window: window::Id,
     direction: window::Direction,
 ) -> Task<Message> {
     match daemon.frames.frame_state(window) {
-        WindowFrameState::Restored => window::drag_resize(window, direction),
+        WindowFrameState::Restored => {
+            daemon.preview.engine.begin_preview_window_move(window);
+            window::drag_resize(window, direction)
+        }
         WindowFrameState::Maximized => Task::none(),
     }
 }

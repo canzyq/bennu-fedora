@@ -439,13 +439,21 @@ impl FileBrowser {
     pub(super) fn handle_window_focused(&mut self, window: window::Id) -> Task<Message> {
         self.focused_window = window;
         self.system_focused_window = Some(window);
-        if window == self.main_window {
-            self.note_git_focus_returned();
-            self.request_search_input_focus_check(
-                crate::model::SearchInputFocusCheckOrigin::MainWindowFocused,
-            )
+        let close_preview = if self.preview_engine.note_window_focused(window) {
+            self.close_preview_window()
         } else {
             Task::none()
+        };
+        if window == self.main_window {
+            self.note_git_focus_returned();
+            Task::batch([
+                close_preview,
+                self.request_search_input_focus_check(
+                    crate::model::SearchInputFocusCheckOrigin::MainWindowFocused,
+                ),
+            ])
+        } else {
+            close_preview
         }
     }
 

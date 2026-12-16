@@ -4,6 +4,7 @@
 //! 最大化观测、滚动条视口回收、Escape 路由）留在宿主转发层。
 
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use crate::window_shell::{open_child_window, HEADER_BAR_HEIGHT};
 use iced::window::{self, Id};
@@ -16,6 +17,23 @@ use crate::preview::{
     PreviewWindowProfile, PREVIEW_WINDOW_INITIAL_CONTROLS_DURATION,
 };
 use crate::preview_message::PreviewMessage;
+
+/// 发起原生拖动/缩放后，合成器发来那次「因接管键鼠导致的失焦」的最大等待宽限。
+/// 超过该时间还未收到失焦，说明当前合成器拖动时不发失焦，后续收到的失焦即真实切窗。
+const PREVIEW_WINDOW_MOVE_UNFOCUS_GRACE: Duration = Duration::from_millis(500);
+
+/// 预览窗口原生移动/缩放期间的失焦保护状态机：
+/// Wayland（如 GNOME Mutter）在 `xdg_toplevel.move` / `xdg_toplevel.resize` 开始时会夺走
+/// 键鼠焦点并立刻发 `Unfocused`，松手结束后再发 `Focused`。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(super) enum PreviewWindowMoveGuard {
+    #[default]
+    Idle,
+    /// 刚发起拖动/缩放，等待合成器可能紧随其后发来的那次 `Unfocused`。
+    Pending(Instant),
+    /// 已吞掉本次拖动/缩放触发的 `Unfocused`，等待结束后焦点回到预览窗或切到别的窗。
+    Active,
+}
 
 const DEFAULT_PREVIEW_WIDTH: f32 = 720.0;
 const DEFAULT_PREVIEW_HEIGHT: f32 = 900.0;
@@ -475,6 +493,7 @@ impl PreviewEngine {
         }
         self.pending_preview_resize = None;
         self.preview_window_pointer_y = None;
+        self.preview_window_move_guard = PreviewWindowMoveGuard::Idle;
         self.cancel_preview_window_initial_controls_hide();
         self.preview_window_bottom_controls.reset_hidden();
         let Some(window) = self.preview_window.take() else {
@@ -495,9 +514,55 @@ impl PreviewEngine {
         }
     }
 
-    /// 失焦自动关闭的判定：预览窗口失焦且未被钉住时按 Space 语义关闭。
-    pub fn should_close_unfocused_window(&self, window: Id) -> bool {
-        self.preview_window == Some(window) && !self.preview_window_pinned
+    /// 宿主发起原生拖动（`window::drag`）或边缘缩放（`window::drag_resize`）前登记：
+    /// 若目标是当前预览窗口，则保护紧随其后的那次合成器失焦事件，防止刚拖就关窗。
+    pub fn begin_preview_window_move(&mut self, window: Id) {
+        self.begin_preview_window_move_at(window, Instant::now());
+    }
+
+    fn begin_preview_window_move_at(&mut self, window: Id, now: Instant) {
+        if self.preview_window == Some(window) {
+            self.preview_window_move_guard = PreviewWindowMoveGuard::Pending(now);
+        }
+    }
+
+    /// 宿主收到任意窗口的 `Focused` 时通知引擎：
+    /// - 焦点回到预览窗：说明拖动/缩放已结束，恢复正常的失焦自动关闭语义；
+    /// - 拖动保护处于 `Active` 期间焦点却落到了别的窗口：说明此前被吞掉的失焦已演变为切窗，
+    ///   返回 `true` 通知宿主关闭未钉住的预览窗。
+    pub fn note_window_focused(&mut self, window: Id) -> bool {
+        if self.preview_window == Some(window) {
+            self.preview_window_move_guard = PreviewWindowMoveGuard::Idle;
+            return false;
+        }
+        let was_active = self.preview_window_move_guard == PreviewWindowMoveGuard::Active;
+        self.preview_window_move_guard = PreviewWindowMoveGuard::Idle;
+        was_active && self.preview_window.is_some() && !self.preview_window_pinned
+    }
+
+    /// 失焦自动关闭的判定：预览窗口失焦且未被钉住时按 Space 语义关闭；
+    /// 若此次失焦紧随原生拖动/缩放发起（合成器接管键鼠），则吞掉本次失焦并进入拖动保护态。
+    pub fn should_close_unfocused_window(&mut self, window: Id) -> bool {
+        self.should_close_unfocused_window_at(window, Instant::now())
+    }
+
+    fn should_close_unfocused_window_at(&mut self, window: Id, now: Instant) -> bool {
+        if self.preview_window != Some(window) || self.preview_window_pinned {
+            return false;
+        }
+        match self.preview_window_move_guard {
+            PreviewWindowMoveGuard::Idle => true,
+            PreviewWindowMoveGuard::Pending(started_at) => {
+                if now.saturating_duration_since(started_at) <= PREVIEW_WINDOW_MOVE_UNFOCUS_GRACE {
+                    self.preview_window_move_guard = PreviewWindowMoveGuard::Active;
+                    false
+                } else {
+                    self.preview_window_move_guard = PreviewWindowMoveGuard::Idle;
+                    true
+                }
+            }
+            PreviewWindowMoveGuard::Active => false,
+        }
     }
 
     /// 加载管线中的窗口呈现步骤：独立窗口会话照常确保/聚焦窗口，
@@ -745,5 +810,39 @@ mod tests {
         let panel = test_engine(PreviewLoadSurface::RightDockedPanel);
         let deadline = panel.preview_window_deadline_command(clip, PreviewWindowProfile::Video);
         assert_eq!(deadline.units(), 0);
+    }
+
+    #[test]
+    fn dragging_or_resizing_unpinned_preview_window_does_not_auto_close_on_compositor_unfocus() {
+        use super::super::test_support::test_engine;
+        use super::super::PreviewLoadSurface;
+
+        let mut engine = test_engine(PreviewLoadSurface::StandaloneWindow);
+        let preview = Id::unique();
+        let main = Id::unique();
+        engine.preview_window = Some(preview);
+
+        // 发起拖动后，合成器立即发来 Unfocused：不应关闭预览窗口。
+        let t0 = Instant::now();
+        engine.begin_preview_window_move_at(preview, t0);
+        assert!(!engine.should_close_unfocused_window_at(preview, t0 + Duration::from_millis(10)));
+        // 拖动期间即便再次收到 Unfocused 也不关。
+        assert!(!engine.should_close_unfocused_window_at(preview, t0 + Duration::from_millis(200)));
+
+        // 松手后焦点回到预览窗：解除保护，之后真正切走失焦应恢复自动关闭。
+        assert!(!engine.note_window_focused(preview));
+        assert!(engine.should_close_unfocused_window_at(preview, t0 + Duration::from_secs(1)));
+
+        // 拖动中如果焦点最终切到主窗口（而非回到预览窗），应关闭未钉住的预览窗。
+        engine.begin_preview_window_move_at(preview, t0);
+        assert!(!engine.should_close_unfocused_window_at(preview, t0 + Duration::from_millis(10)));
+        assert!(engine.note_window_focused(main));
+
+        // 合成器拖动时不发 Unfocused：宽限期过后再失焦属于真实切窗，应关闭。
+        engine.begin_preview_window_move_at(preview, t0);
+        assert!(engine.should_close_unfocused_window_at(
+            preview,
+            t0 + PREVIEW_WINDOW_MOVE_UNFOCUS_GRACE + Duration::from_millis(1),
+        ));
     }
 }

@@ -372,6 +372,14 @@ impl PreviewHost {
         self.close_preview_session().map(Message::Preview)
     }
 
+    /// 预览窗获得或切走焦点时解除拖动失焦保护；若拖动保护期间焦点切到了别的窗，关闭未钉住的预览窗。
+    pub(crate) fn handle_window_focused(&mut self, window: window::Id) -> Task<Message> {
+        if self.engine.note_window_focused(window) {
+            return self.close_focused_preview();
+        }
+        Task::none()
+    }
+
     /// chrome 控制按钮：最小化 / 最大化切换（带最大化观测）/ 关闭。
     /// 预览窗失焦自动关闭的门禁（引擎判定：预览窗且未钉住）。
     pub(crate) fn handle_window_unfocused(&mut self, window: window::Id) -> Task<Message> {

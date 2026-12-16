@@ -210,6 +210,9 @@ pub(crate) fn media_key_command(
         keyboard::Key::Character(character) if character.eq_ignore_ascii_case("i") => {
             Some(MediaKeyCommand::ToggleInfo)
         }
+        keyboard::Key::Character(character) if character.eq_ignore_ascii_case("m") => {
+            Some(MediaKeyCommand::ToggleMute)
+        }
         _ => None,
     }
 }
@@ -510,6 +513,10 @@ mod tests {
         assert_eq!(
             media_key_command(&character("I"), shift),
             Some(MediaKeyCommand::ToggleInfo)
+        );
+        assert_eq!(
+            media_key_command(&character("m"), none),
+            Some(MediaKeyCommand::ToggleMute)
         );
         assert_eq!(
             media_key_command(&character("["), none),

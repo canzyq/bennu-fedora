@@ -19,7 +19,9 @@ use crate::preview::{
     VideoPreviewFrame, VideoPreviewPlayback, VideoPreviewPlaybackStatus, VideoSeekDrag, VideoSound,
     VideoSubtitle,
 };
-use crate::preview_config::{MediaEndAction, MediaPlaybackSettings};
+use crate::preview_config::{
+    MediaEndAction, MediaPlaybackSettings, DEFAULT_MEDIA_PREVIEW_VOLUME,
+};
 use crate::preview_loading::PreviewPathKind;
 use crate::preview_message::PreviewMessage;
 use crate::video_preview::{FramePlan, SeekPrecision, VideoSegment, FALLBACK_DISPLAY};
@@ -134,6 +136,85 @@ impl super::PreviewEngine {
         }
     }
 
+    /// 切换视频预览的静音 / 打开声音状态：
+    /// - 默认静音时不提前起声卡；首次取消静音且视频正在播放时，从当前时钟位置拉起音轨。
+    /// - 已起过声卡后切换仅调整声卡输出音量（0.0 ↔ 全局音量），不中断画面与进度。
+    pub fn toggle_video_preview_mute(&mut self) -> Task<PreviewMessage> {
+        let Some(playback) = self.video_preview.as_mut() else {
+            return Task::none();
+        };
+        if matches!(playback.sound, VideoSound::Silent) {
+            return Task::none();
+        }
+        playback.muted = !playback.muted;
+        if playback.muted {
+            if let VideoSound::Running(runtime) = &playback.sound {
+                runtime.set_volume(0.0);
+            }
+            return Task::none();
+        }
+        // 全局音量恰好是 0 时点击「打开声音」，恢复到默认音量，避免取消静音后依然无声。
+        let persist_volume = if self.media_settings.volume <= f32::EPSILON {
+            self.media_settings.volume = DEFAULT_MEDIA_PREVIEW_VOLUME;
+            Task::done(PreviewMessage::MediaVolumeChanged(
+                DEFAULT_MEDIA_PREVIEW_VOLUME,
+            ))
+        } else {
+            Task::none()
+        };
+        let audio = self.ensure_video_audio_unmuted();
+        Task::batch([audio, persist_volume])
+    }
+
+    /// 视频面板拖动音量滑杆或按键调音量：同步持久化音量，并在调到非零时自动取消静音、拖到 0 时静音。
+    pub fn set_video_preview_volume(&mut self, volume: f32) -> Task<PreviewMessage> {
+        let volume = volume.clamp(0.0, 1.0);
+        self.media_settings.volume = volume;
+        let audio = if let Some(playback) = self.video_preview.as_mut() {
+            if volume <= f32::EPSILON {
+                playback.muted = true;
+                if let VideoSound::Running(runtime) = &playback.sound {
+                    runtime.set_volume(0.0);
+                }
+                Task::none()
+            } else {
+                playback.muted = false;
+                self.ensure_video_audio_unmuted()
+            }
+        } else {
+            Task::none()
+        };
+        Task::batch([audio, Task::done(PreviewMessage::MediaVolumeChanged(volume))])
+    }
+
+    /// 取消静音后确保声卡跟上：已运行则恢复音量，尚未启动且正在播放则从当前位置启动音轨。
+    fn ensure_video_audio_unmuted(&mut self) -> Task<PreviewMessage> {
+        let MediaPlaybackSettings { volume, speed, .. } = self.media_settings;
+        let Some(playback) = self.video_preview.as_mut() else {
+            return Task::none();
+        };
+        match &playback.sound {
+            VideoSound::Running(runtime) => {
+                runtime.set_volume(playback.effective_volume(volume));
+                Task::none()
+            }
+            VideoSound::NotStarted if playback.status == VideoPreviewPlaybackStatus::Playing => {
+                playback.sound = VideoSound::Starting;
+                start_video_preview_audio_command(
+                    playback.path.clone(),
+                    playback.generation,
+                    playback.audio_track,
+                    playback.clock.position(),
+                    speed,
+                )
+            }
+            VideoSound::NotStarted
+            | VideoSound::Starting
+            | VideoSound::Silent
+            | VideoSound::Failed => Task::none(),
+        }
+    }
+
     /// 拖进度条：第一下停掉解码和声音，之后每个位置解一张关键帧（同时只解一张）。
     pub fn seek_video_preview_playback(&mut self, position_seconds: f32) -> Task<PreviewMessage> {
         let Some(playback) = self.video_preview.as_mut() else {
@@ -238,7 +319,7 @@ impl super::PreviewEngine {
         };
         match outcome {
             Ok(runtime) => {
-                runtime.set_volume(settings.volume);
+                runtime.set_volume(playback.effective_volume(settings.volume));
                 // 起声音期间换过倍速一定开过新的一段（代数变），下面的重开就按新倍速。
                 runtime.set_speed(settings.speed);
                 // 起声音期间换过音轨或跳转过：换到现在的音轨、从现在这段的位置放。
@@ -465,7 +546,7 @@ impl super::PreviewEngine {
         if let VideoSound::Running(runtime) = &playback.sound {
             // 先放完了改按墙钟的，跳回来要重新跟声音。
             playback.clock.follow_audio(runtime.clone());
-            runtime.set_volume(volume);
+            runtime.set_volume(playback.effective_volume(volume));
             runtime.set_speed(speed);
             if let Err(error) = runtime.seek_to(position) {
                 playback.error = Some(tr!("Audio unavailable: %1", error));
@@ -491,7 +572,7 @@ impl super::PreviewEngine {
                 runtime.play();
                 Task::none()
             }
-            VideoSound::NotStarted => {
+            VideoSound::NotStarted if !playback.muted => {
                 playback.sound = VideoSound::Starting;
                 start_video_preview_audio_command(
                     playback.path.clone(),
@@ -501,7 +582,10 @@ impl super::PreviewEngine {
                     speed,
                 )
             }
-            VideoSound::Silent | VideoSound::Starting | VideoSound::Failed => Task::none(),
+            VideoSound::NotStarted
+            | VideoSound::Silent
+            | VideoSound::Starting
+            | VideoSound::Failed => Task::none(),
         }
     }
 

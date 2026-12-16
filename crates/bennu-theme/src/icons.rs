@@ -90,6 +90,7 @@ pub enum IconSymbol {
     TriangleAlert,
     Video,
     Volume2,
+    VolumeX,
     /// 音频播完模式：放完停（→|）、单曲循环、接着放下一首。
     StopAfterTrack,
     Repeat1,
@@ -257,6 +258,7 @@ impl IconSymbol {
             Self::TriangleAlert => include_bytes!("../assets/icons/lucide/triangle-alert.svg"),
             Self::Video => include_bytes!("../assets/icons/lucide/video.svg"),
             Self::Volume2 => VOLUME_2_ICON,
+            Self::VolumeX => VOLUME_X_ICON,
             Self::StopAfterTrack => ARROW_RIGHT_TO_LINE_ICON,
             Self::Repeat1 => REPEAT_1_ICON,
             Self::SkipForward => SKIP_FORWARD_ICON,
@@ -374,3 +376,5 @@ const ARROW_RIGHT_TO_LINE_ICON: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/s
 const REPEAT_1_ICON: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m17 2 4 4-4 4"/><path d="M3 11v-1a4 4 0 0 1 4-4h14"/><path d="m7 22-4-4 4-4"/><path d="M21 13v1a4 4 0 0 1-4 4H3"/><path d="M11 10h1v4"/></svg>"#;
 const SKIP_FORWARD_ICON: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="5 4 15 12 5 20 5 4"/><line x1="19" x2="19" y1="5" y2="19"/></svg>"#;
 const VOLUME_2_ICON: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 4.702a1 1 0 0 0-1.707-.707L5.586 7.702A1 1 0 0 1 4.879 8H3a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h1.879a1 1 0 0 1 .707.298l3.707 3.707A1 1 0 0 0 11 19.298z"/><path d="M16 9a5 5 0 0 1 0 6"/><path d="M19.364 18.364a9 9 0 0 0 0-12.728"/></svg>"#;
+// lucide 的 volume-x（ISC 许可，同目录 LICENSE）：视频预览静音态按钮。
+const VOLUME_X_ICON: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 4.702a1 1 0 0 0-1.707-.707L5.586 7.702A1 1 0 0 1 4.879 8H3a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h1.879a1 1 0 0 1 .707.298l3.707 3.707A1 1 0 0 0 11 19.298z"/><line x1="22" x2="16" y1="9" y2="15"/><line x1="16" x2="22" y1="9" y2="15"/></svg>"#;

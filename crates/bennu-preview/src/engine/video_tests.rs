@@ -121,7 +121,9 @@ fn right_panel_shows_a_still_and_waits_for_play_while_the_window_plays_at_once()
     );
     let segment = window.active_video_preview_stream().expect("decoding");
     assert_eq!(segment.start, Duration::ZERO);
-    assert!(matches!(playback(&window).sound, VideoSound::Starting));
+    // 默认静音：不提前起声卡，点击打开声音后再启动音轨。
+    assert!(playback(&window).muted);
+    assert!(matches!(playback(&window).sound, VideoSound::NotStarted));
 }
 
 #[test]
@@ -627,4 +629,53 @@ fn handing_to_a_player_pauses_and_passes_the_position_away_from_the_ends() {
     assert_eq!(panel.hand_video_to_player(&path), None);
     drop(panel.seek_video_to(Duration::from_millis(59_100)));
     assert_eq!(panel.hand_video_to_player(&path), None);
+}
+
+#[test]
+fn video_starts_muted_and_toggling_mute_or_volume_starts_and_mutes_audio() {
+    let (mut window, _) = opened(PreviewLoadSurface::StandaloneWindow, 1);
+    assert!(playback(&window).muted);
+    assert_eq!(playback(&window).effective_volume(0.8), 0.0);
+    assert!(matches!(playback(&window).sound, VideoSound::NotStarted));
+
+    // 宿主同步保存的全局音量不会意外取消视频默认静音。
+    window.set_media_volume(0.6);
+    assert!(playback(&window).muted);
+    assert!(matches!(playback(&window).sound, VideoSound::NotStarted));
+
+    // 点击「打开声音」：取消静音并启动音轨。
+    let task = window.toggle_video_preview_mute();
+    assert!(!playback(&window).muted);
+    assert_eq!(playback(&window).effective_volume(0.6), 0.6);
+    assert!(matches!(playback(&window).sound, VideoSound::Starting));
+    assert!(task.units() > 0);
+
+    // 再次点击「静音」：切回静音状态，实际输出音量为 0。
+    drop(window.toggle_video_preview_mute());
+    assert!(playback(&window).muted);
+    assert_eq!(playback(&window).effective_volume(0.6), 0.0);
+
+    // 全局音量为 0 时点击「打开声音」，自动恢复默认音量，避免取消静音后依然无声。
+    window.set_media_volume(0.0);
+    drop(window.toggle_video_preview_mute());
+    assert!(!playback(&window).muted);
+    assert_eq!(window.media_settings.volume, DEFAULT_MEDIA_PREVIEW_VOLUME);
+
+    // 拖动视频音量滑杆到 0 自动静音，拖到非零自动取消静音并拉起音轨。
+    let (mut fresh, _) = opened(PreviewLoadSurface::StandaloneWindow, 1);
+    assert!(playback(&fresh).muted);
+    drop(fresh.set_video_preview_volume(0.4));
+    assert!(!playback(&fresh).muted);
+    assert_eq!(fresh.media_settings.volume, 0.4);
+    assert!(matches!(playback(&fresh).sound, VideoSound::Starting));
+
+    drop(fresh.set_video_preview_volume(0.0));
+    assert!(playback(&fresh).muted);
+    assert_eq!(fresh.media_settings.volume, 0.0);
+
+    // 无音轨视频点击切换静音保持静默不启动声卡。
+    let (mut silent, _) = opened(PreviewLoadSurface::StandaloneWindow, 0);
+    drop(silent.toggle_video_preview_mute());
+    assert!(playback(&silent).muted);
+    assert!(matches!(playback(&silent).sound, VideoSound::Silent));
 }

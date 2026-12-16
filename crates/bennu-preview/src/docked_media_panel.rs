@@ -5,7 +5,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use bennu_localization::format_duration;
+use bennu_localization::{format_duration, tr};
 use bennu_theme::controls::{icon_button_style, slider, tooltip, tooltip_bubble};
 use bennu_theme::icons::{themed_icon, IconSymbol, IconTone};
 use bennu_theme::styles::{muted_text_color, transparent_button_style};
@@ -114,6 +114,10 @@ where
         speed_menu_open: playback
             .is_some_and(|playback| playback.open_menu == Some(VideoMenu::Speed)),
         volume: media_settings.volume,
+        video_mute: Some((
+            !details.probe.audio_tracks.is_empty(),
+            playback.map_or(true, |playback| playback.muted),
+        )),
     });
     docked_media_keys(docked_media_stack(
         frame,
@@ -166,6 +170,7 @@ where
         speed: media_settings.speed,
         speed_menu_open: playback.is_some_and(|playback| playback.speed_menu_open),
         volume: media_settings.volume,
+        video_mute: None,
     });
     docked_media_keys(docked_media_stack(
         artwork,
@@ -194,6 +199,8 @@ struct DockedTransport {
     speed: PlaybackSpeed,
     speed_menu_open: bool,
     volume: f32,
+    /// 视频专属的静音开关状态 `(has_audio, muted)`；音频面板为 `None`。
+    video_mute: Option<(bool, bool)>,
 }
 
 fn docked_transport<Message>(transport: DockedTransport) -> Element<'static, Message>
@@ -254,16 +261,56 @@ where
         .padding((PLAY_BUTTON_EDGE - PLAY_ICON_EDGE) / 2.0)
         .style(icon_button_style)
         .on_press(Message::from(transport.toggle));
-    let volume = row![
-        themed_icon(IconSymbol::Volume2, IconTone::Normal, SMALL_ICON_EDGE),
-        slider(0.0..=1.0, transport.volume, |value: f32| {
-            Message::from(PreviewMessage::MediaVolumeChanged(value))
-        })
-        .step(AUDIO_VOLUME_SLIDER_STEP)
-        .width(Length::Fill),
-    ]
-    .spacing(6)
-    .align_y(Alignment::Center);
+    let volume: Element<'static, Message> = match transport.video_mute {
+        Some((has_audio, muted)) => {
+            let is_muted = !has_audio || muted || transport.volume <= f32::EPSILON;
+            let icon = if is_muted {
+                IconSymbol::VolumeX
+            } else {
+                IconSymbol::Volume2
+            };
+            let label = if !has_audio {
+                tr!("No Audio")
+            } else if is_muted {
+                tr!("Unmute")
+            } else {
+                tr!("Mute")
+            };
+            let shown_volume = if is_muted { 0.0 } else { transport.volume };
+            let mute_button = button(themed_icon(icon, IconTone::Normal, SMALL_ICON_EDGE))
+                .padding(6)
+                .style(transparent_button_style())
+                .on_press_maybe(
+                    has_audio.then(|| Message::from(PreviewMessage::VideoPreviewMuteToggled)),
+                );
+            row![
+                tooltip(
+                    mute_button,
+                    tooltip_bubble(label),
+                    iced::widget::tooltip::Position::Top,
+                ),
+                slider(0.0..=1.0, shown_volume, |value: f32| {
+                    Message::from(PreviewMessage::VideoPreviewVolumeChanged(value))
+                })
+                .step(AUDIO_VOLUME_SLIDER_STEP)
+                .width(Length::Fill),
+            ]
+            .spacing(4)
+            .align_y(Alignment::Center)
+            .into()
+        }
+        None => row![
+            themed_icon(IconSymbol::Volume2, IconTone::Normal, SMALL_ICON_EDGE),
+            slider(0.0..=1.0, transport.volume, |value: f32| {
+                Message::from(PreviewMessage::MediaVolumeChanged(value))
+            })
+            .step(AUDIO_VOLUME_SLIDER_STEP)
+            .width(Length::Fill),
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center)
+        .into(),
+    };
     // 左右两格等宽，播放键才在正中。
     let buttons = row![
         container(

@@ -95,14 +95,32 @@ impl super::PreviewEngine {
                 playback.position = step_position(playback.position, step, forward, duration);
                 self.commit_audio_preview_seek()
             }
-            MediaKeyCommand::ChangeVolume(delta) => Task::done(PreviewMessage::MediaVolumeChanged(
-                (self.media_settings.volume + delta).clamp(0.0, 1.0),
-            )),
+            MediaKeyCommand::ChangeVolume(delta) => {
+                if video_is_active {
+                    let muted = self
+                        .video_preview
+                        .as_ref()
+                        .is_some_and(|playback| playback.muted);
+                    if muted && delta <= 0.0 {
+                        return Task::none();
+                    }
+                    let next = if muted {
+                        self.media_settings.volume.max(delta).clamp(0.0, 1.0)
+                    } else {
+                        (self.media_settings.volume + delta).clamp(0.0, 1.0)
+                    };
+                    return self.set_video_preview_volume(next);
+                }
+                Task::done(PreviewMessage::MediaVolumeChanged(
+                    (self.media_settings.volume + delta).clamp(0.0, 1.0),
+                ))
+            }
             MediaKeyCommand::SlowDown => self.set_media_speed(self.media_settings.speed.slower()),
             MediaKeyCommand::SpeedUp => self.set_media_speed(self.media_settings.speed.faster()),
             MediaKeyCommand::NormalSpeed => self.set_media_speed(PlaybackSpeed::NORMAL),
             MediaKeyCommand::ToggleFullscreen => self.toggle_video_fullscreen(),
             MediaKeyCommand::ToggleInfo => self.toggle_video_info(),
+            MediaKeyCommand::ToggleMute => self.toggle_video_preview_mute(),
         }
     }
 }

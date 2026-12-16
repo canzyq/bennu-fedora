@@ -34,12 +34,13 @@ use crate::scrub_preview::{scrub_preview, ScrubPreview};
 use crate::video_surface::{video_surface, VideoPicture};
 use crate::video_track_text::{audio_track_label, subtitle_label, video_info_rows};
 use bennu_localization::tr;
-use bennu_theme::controls::slider;
+use bennu_theme::controls::{slider, tooltip, tooltip_bubble};
 
 const VIDEO_PROGRESS_SLIDER_PORTION: u16 = 4;
 const VIDEO_VOLUME_SLIDER_PORTION: u16 = 1;
 const VIDEO_CONTROL_SLIDER_GAP: f32 = 14.0;
-const VIDEO_VOLUME_ICON_GAP: f32 = 6.0;
+const VIDEO_VOLUME_ICON_GAP: f32 = 4.0;
+const VIDEO_MUTE_BUTTON_SIZE: f32 = 28.0;
 const TEXT_BUTTON_PADDING: [u16; 2] = [8, 10];
 
 pub(crate) fn video_preview_panel<Message>(
@@ -217,10 +218,17 @@ where
         ScrubPreview::for_video(playback, duration),
     ))
     .width(Length::FillPortion(VIDEO_PROGRESS_SLIDER_PORTION));
+    let has_audio = !details.probe.audio_tracks.is_empty();
+    let muted = playback.map_or(true, |playback| playback.muted);
     let slider_row = row![
         progress,
-        container(video_volume_control(media_settings.volume, opacity))
-            .width(Length::FillPortion(VIDEO_VOLUME_SLIDER_PORTION)),
+        container(video_volume_control(
+            has_audio,
+            muted,
+            media_settings.volume,
+            opacity,
+        ))
+        .width(Length::FillPortion(VIDEO_VOLUME_SLIDER_PORTION)),
     ]
     .spacing(VIDEO_CONTROL_SLIDER_GAP)
     .width(Length::Fill)
@@ -388,13 +396,42 @@ where
     )
 }
 
-fn video_volume_control<Message>(media_volume: f32, opacity: f32) -> Element<'static, Message>
+fn video_volume_control<Message>(
+    has_audio: bool,
+    muted: bool,
+    media_volume: f32,
+    opacity: f32,
+) -> Element<'static, Message>
 where
     Message: 'static + Clone + From<PreviewMessage>,
 {
+    let is_muted = !has_audio || muted || media_volume <= f32::EPSILON;
+    let icon = if is_muted {
+        IconSymbol::VolumeX
+    } else {
+        IconSymbol::Volume2
+    };
+    let label = if !has_audio {
+        tr!("No Audio")
+    } else if is_muted {
+        tr!("Unmute")
+    } else {
+        tr!("Mute")
+    };
+    let shown_volume = if is_muted { 0.0 } else { media_volume };
+    let mute_button = button(faded_media_icon(icon, AUDIO_CONTROL_ICON_SIZE, opacity))
+        .on_press_maybe(has_audio.then(|| Message::from(PreviewMessage::VideoPreviewMuteToggled)))
+        .padding(6)
+        .width(Length::Fixed(VIDEO_MUTE_BUTTON_SIZE))
+        .height(Length::Fixed(VIDEO_MUTE_BUTTON_SIZE))
+        .style(move |theme, status| faded_media_button_style(theme, status, opacity));
     row![
-        faded_media_icon(IconSymbol::Volume2, AUDIO_CONTROL_ICON_SIZE, opacity),
-        video_volume_slider(media_volume, opacity).width(Length::Fill),
+        tooltip(
+            mute_button,
+            tooltip_bubble(label),
+            iced::widget::tooltip::Position::Top,
+        ),
+        video_volume_slider(shown_volume, opacity).width(Length::Fill),
     ]
     .spacing(VIDEO_VOLUME_ICON_GAP)
     .align_y(Alignment::Center)
@@ -409,7 +446,7 @@ where
     Message: 'static + Clone + From<PreviewMessage>,
 {
     slider(0.0..=1.0, media_volume, |value: f32| {
-        Message::from(PreviewMessage::MediaVolumeChanged(value))
+        Message::from(PreviewMessage::VideoPreviewVolumeChanged(value))
     })
     .step(AUDIO_VOLUME_SLIDER_STEP)
     .style(move |theme, status| faded_media_slider_style(theme, status, opacity))

@@ -224,19 +224,20 @@ impl super::PreviewEngine {
         Task::none()
     }
 
-    /// 宿主记住音量后调用：同时作用到正在播的音频和视频的声音。
+    /// 宿主记住音量后调用：同时作用到正在播的音频和视频的声音（视频处于静音时保持 0）。
     pub fn set_media_volume(&mut self, volume: f32) {
         self.media_settings.volume = volume.clamp(0.0, 1.0);
-        let audio = self
+        if let Some(runtime) = self
             .audio_preview
             .as_ref()
-            .and_then(|playback| playback.runtime.as_ref());
-        let video = self
-            .video_preview
-            .as_ref()
-            .and_then(|playback| playback.audio_runtime());
-        for runtime in [audio, video].into_iter().flatten() {
+            .and_then(|playback| playback.runtime.as_ref())
+        {
             runtime.set_volume(self.media_settings.volume);
+        }
+        if let Some(playback) = self.video_preview.as_ref() {
+            if let Some(runtime) = playback.audio_runtime() {
+                runtime.set_volume(playback.effective_volume(self.media_settings.volume));
+            }
         }
     }
 

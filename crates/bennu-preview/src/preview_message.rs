@@ -111,6 +111,10 @@ pub enum PreviewMessage {
     VideoPreviewSeekCommitted,
     /// 音频、视频共用的音量（0.0–1.0）；交给宿主记住后再由 `set_media_volume` 生效。
     MediaVolumeChanged(f32),
+    /// 视频音量滑杆拖动：除更新并持久化音量外，调到非零会自动取消视频静音，拖到 0 则静音。
+    VideoPreviewVolumeChanged(f32),
+    /// 视频预览的静音 / 打开声音切换（按钮或 M 键）。
+    VideoPreviewMuteToggled,
     /// 倍速按钮：开关当前音频或视频的倍速菜单。
     MediaSpeedMenuToggled,
     /// 倍速菜单里选了一档。倍速只在这次运行里有效，引擎自己管，不交宿主。
@@ -182,4 +186,6 @@ pub enum MediaKeyCommand {
     ToggleFullscreen,
     /// I：视频信息层开关（音频不处理）。
     ToggleInfo,
+    /// M：视频静音 / 打开声音切换（音频不处理）。
+    ToggleMute,
 }

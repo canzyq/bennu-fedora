@@ -486,6 +486,8 @@ pub struct VideoPreviewPlayback {
     /// 每换一段解码、每次拖动 +1：旧的帧、静止画面回来时认得出来丢掉。
     pub generation: u64,
     pub sound: VideoSound,
+    /// 视频预览是否静音：默认开启静音，点击打开声音或调大音量后再开始/恢复出声。
+    pub muted: bool,
     /// 正在拖进度条。
     pub seek_drag: Option<VideoSeekDrag>,
     /// 拖动时的关键帧画面：同时只解一张，拖得快时只记最后的位置。
@@ -511,14 +513,14 @@ pub struct VideoPreviewPlayback {
 }
 
 impl VideoPreviewPlayback {
-    /// 打开时：停在开头，还没量屏幕。
+    /// 打开时：停在开头、默认静音（墙钟驱动，不提前起声卡和音频解码），还没量屏幕。
     pub fn ready(path: PathBuf, duration: Option<Duration>, has_audio: bool) -> Self {
         Self {
             path,
             status: VideoPreviewPlaybackStatus::Ready,
             position: Duration::ZERO,
             duration,
-            clock: PlaybackClock::new(has_audio),
+            clock: PlaybackClock::new(false),
             plan: None,
             segment_start: None,
             generation: 1,
@@ -527,6 +529,7 @@ impl VideoPreviewPlayback {
             } else {
                 VideoSound::Silent
             },
+            muted: true,
             seek_drag: None,
             still_in_flight: None,
             pending_still: None,
@@ -547,6 +550,15 @@ impl VideoPreviewPlayback {
         match &self.sound {
             VideoSound::Running(runtime) => Some(runtime),
             _ => None,
+        }
+    }
+
+    /// 实际送给视频声卡的音量：静音时始终为 0，不影响保存的全局媒体音量。
+    pub fn effective_volume(&self, volume: f32) -> f32 {
+        if self.muted {
+            0.0
+        } else {
+            volume.clamp(0.0, 1.0)
         }
     }
 }

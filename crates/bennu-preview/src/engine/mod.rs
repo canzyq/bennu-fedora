@@ -358,6 +358,10 @@ impl PreviewEngine {
                 self.seek_video_preview_playback(position)
             }
             PreviewMessage::VideoPreviewSeekCommitted => self.commit_video_preview_seek(),
+            PreviewMessage::VideoPreviewVolumeChanged(volume) => {
+                self.set_video_preview_volume(volume)
+            }
+            PreviewMessage::VideoPreviewMuteToggled => self.toggle_video_preview_mute(),
             PreviewMessage::MediaKey(command) => self.handle_media_key(command),
             PreviewMessage::MediaSpeedMenuToggled => self.toggle_media_speed_menu(),
             PreviewMessage::MediaSpeedSelected(speed) => self.set_media_speed(speed),

@@ -100,9 +100,12 @@ pub(super) fn open_with_panel(state: &OpenWithState) -> Element<'_, Message> {
 fn application_list(state: &OpenWithState) -> Element<'_, Message> {
     let rows = state.rows();
     let mut list = Column::new().spacing(4);
-    let lists_an_application = rows
-        .iter()
-        .any(|row| matches!(row, OpenWithRow::Application(_)));
+    let lists_an_application = rows.iter().any(|row| {
+        matches!(
+            row,
+            OpenWithRow::Application(_) | OpenWithRow::DesktopFile(_)
+        )
+    });
     let loading = rows
         .iter()
         .any(|row| matches!(row, OpenWithRow::LoadingOthers));
@@ -127,6 +130,12 @@ fn application_list(state: &OpenWithState) -> Element<'_, Message> {
                 Message::OpenWith(OpenWithMessage::ShowAllRequested),
             ),
             OpenWithRow::LoadingOthers => dialog::hint(tr!("Loading applications...")),
+            OpenWithRow::DesktopFile(path) => choice_row(
+                symbol_icon(IconSymbol::Monitor),
+                tr!("Use desktop entry: %1", dialog::path_name(path)),
+                Some(path.to_string_lossy().into_owned()),
+                Message::OpenWith(OpenWithMessage::CommandChosen),
+            ),
             OpenWithRow::Command(command_line) => choice_row(
                 symbol_icon(IconSymbol::Terminal),
                 tr!("Run command: %1", command_line),

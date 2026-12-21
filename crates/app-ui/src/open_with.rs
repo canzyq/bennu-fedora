@@ -3,7 +3,7 @@
 //! 对话框关掉就丢。
 
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use desktop_linux::{
@@ -46,6 +46,8 @@ pub(crate) enum OpenWithRow<'a> {
     /// 「显示全部程序」。
     ShowAll,
     LoadingOthers,
+    /// 通过「选择…」选中的本地 `.desktop` 应用快捷方式。
+    DesktopFile(&'a Path),
     /// 「运行命令：…」，输入框里的字。
     Command(&'a str),
 }
@@ -89,6 +91,8 @@ pub(crate) struct OpenWithState {
     listing: Option<TypeListing>,
     others: OtherApplications,
     query: String,
+    /// 通过「选择…」选中的本地 `.desktop` 快捷方式（与输入框内容对应；用户改字后失效）。
+    chosen_desktop_file: Option<(String, PathBuf)>,
     set_as_default: bool,
     command_host: CommandHost,
     icons: HashMap<String, Handle>,
@@ -104,6 +108,7 @@ impl OpenWithState {
             listing: None,
             others: OtherApplications::NotRequested,
             query: String::new(),
+            chosen_desktop_file: None,
             set_as_default: false,
             command_host: CommandHost::Direct,
             icons: HashMap::new(),
@@ -188,6 +193,11 @@ impl OpenWithState {
             recommended,
             related,
         } = applications;
+        // 双击文件因「尚无默认程序」回退到打开方式时，默认勾选「设为默认程序」；
+        // 手动右键「打开方式」或已有默认程序但启动失败时，保持不勾选。
+        if self.fallback_error.is_some() && default.is_none() && types.default_for.is_some() {
+            self.set_as_default = true;
+        }
         let group = |section, applications: Vec<Application>| {
             (
                 section,
@@ -228,7 +238,24 @@ impl OpenWithState {
     /// 改了输入框；有字时要在全部程序里搜，返回 true 表示该去读全部程序了。
     pub(crate) fn change_query(&mut self, query: String) -> bool {
         self.query = query;
+        if self
+            .chosen_desktop_file
+            .as_ref()
+            .is_some_and(|(expected, _)| expected.trim() != self.query.trim())
+        {
+            self.chosen_desktop_file = None;
+        }
         !self.query.trim().is_empty() && self.begin_loading_others()
+    }
+
+    /// 通过「选择…」挑中了本地程序或 `.desktop` 快捷方式。
+    pub(crate) fn choose_program_path(&mut self, program: PathBuf) -> bool {
+        let query = desktop_linux::command_argument(&program.to_string_lossy());
+        let is_desktop = program
+            .extension()
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("desktop"));
+        self.chosen_desktop_file = is_desktop.then(|| (query.clone(), program));
+        self.change_query(query)
     }
 
     pub(crate) fn select_set_as_default(&mut self, selected: bool) {
@@ -276,7 +303,11 @@ impl OpenWithState {
             }
         }
         if !needle.is_empty() {
-            rows.push(OpenWithRow::Command(self.query.trim()));
+            if let Some((_, desktop_path)) = &self.chosen_desktop_file {
+                rows.push(OpenWithRow::DesktopFile(desktop_path.as_path()));
+            } else {
+                rows.push(OpenWithRow::Command(self.query.trim()));
+            }
         }
         rows
     }
@@ -314,13 +345,17 @@ impl OpenWithState {
     }
 
     pub(crate) fn command_launch(&self) -> (ApplicationLaunch, Option<String>) {
-        (
-            ApplicationLaunch::Command {
+        let launch = match &self.chosen_desktop_file {
+            Some((_, path)) => ApplicationLaunch::DesktopFile {
+                path: path.clone(),
+                host: self.command_host,
+            },
+            None => ApplicationLaunch::Command {
                 command_line: self.query.trim().to_owned(),
                 host: self.command_host,
             },
-            self.chosen_default_type(),
-        )
+        };
+        (launch, self.chosen_default_type())
     }
 
     fn default_type(&self) -> Option<&String> {

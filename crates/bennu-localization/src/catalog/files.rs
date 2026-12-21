@@ -284,6 +284,7 @@ pub(super) const ENTRIES: &[(&str, &str)] = &[
     ("Other Applications", "其他程序"),
     ("Show All Applications", "显示全部程序"),
     ("No applications found", "没有找到程序"),
+    ("Use desktop entry: %1", "使用应用快捷方式：%1"),
     ("Run command: %1", "运行命令：%1"),
     ("Run the command in a terminal", "在终端里运行命令"),
     ("Set as default application", "设为默认程序"),

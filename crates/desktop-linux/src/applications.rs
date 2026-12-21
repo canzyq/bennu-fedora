@@ -51,6 +51,9 @@ pub struct TypeApplications {
 pub enum ApplicationLaunch {
     /// 装了的程序的 desktop ID。
     Installed(String),
+    /// 本地 `.desktop` 应用快捷方式（如解压目录里的便携应用快捷方式）。设为默认时会自动补齐
+    /// 同目录可执行路径与图标，并注册到 `$XDG_DATA_HOME/applications/`。
+    DesktopFile { path: PathBuf, host: CommandHost },
     /// 用户输入的命令：按 `Exec` 的规则切参数、展开 `%f` 这类字段码，没写文件字段码时文件加在
     /// 最后；不经 shell。
     Command {
@@ -148,59 +151,74 @@ pub async fn launch_desktop_entry(
     let path = path.as_ref().to_path_buf();
     let terminal = terminal.clone();
     run_on_gio_thread(move |_| async move {
-        let fallback_name = path
-            .file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_else(|| path.display().to_string());
-        let key_file = glib::KeyFile::new();
-        key_file
-            .load_from_file(&path, glib::KeyFileFlags::KEEP_TRANSLATIONS)
-            .map_err(|error| OpenError::Launch {
-                application: fallback_name.clone(),
-                reason: error.message().to_owned(),
-            })?;
-        let display_name = key_file
-            .string(DESKTOP_ENTRY, "Name")
-            .map(String::from)
-            .unwrap_or_else(|_| fallback_name.clone());
-        let not_started = |reason: String| OpenError::Launch {
-            application: display_name.clone(),
-            reason,
-        };
-        let app = match DesktopAppInfo::from_keyfile(&key_file) {
-            Some(app) => app,
-            None => {
-                if resolve_sibling_exec(&key_file, &path) {
-                    DesktopAppInfo::from_keyfile(&key_file)
-                        .ok_or_else(|| not_started("the desktop entry is not usable".to_owned()))?
-                } else {
-                    return Err(not_started(
-                        "the program specified in Exec was not found".to_owned(),
-                    ));
-                }
-            }
-        };
-        // `Terminal=true` 的快捷方式改用用户设置的终端包装 `Exec`，避免依赖 GLib 内置写死的终端名单。
-        let app = if app.boolean("Terminal") {
-            let prefix = terminal_prefix(&display_name, &terminal)?;
-            let exec = key_file
-                .string(DESKTOP_ENTRY, "Exec")
-                .map_err(|error| not_started(error.message().to_owned()))?;
-            key_file.set_string(DESKTOP_ENTRY, "Exec", &format!("{prefix} {exec}"));
-            key_file.set_boolean(DESKTOP_ENTRY, "Terminal", false);
-            DesktopAppInfo::from_keyfile(&key_file)
-                .ok_or_else(|| not_started("the desktop entry is not usable".to_owned()))?
-        } else {
-            app
-        };
-        launch(&app, &[])
+        let (key_file, display_name) = load_portable_desktop_keyfile(&path, false, true)?;
+        Program::PortableDesktop {
+            key_file,
+            display_name,
+        }
+        .start(&[], &terminal)
     })
     .await?
 }
 
-/// 当 `.desktop` 里的 `Exec` 写着相对名（例如解压目录里的 `blender` 或 `./blender`）而它不在 `PATH`
-/// 时，检查 `.desktop` 同目录是否存在可执行文件，存在则改写成绝对路径并补上默认工作目录 `Path`。
-fn resolve_sibling_exec(key_file: &glib::KeyFile, desktop_path: &Path) -> bool {
+/// 读取本地 `Type=Application` `.desktop` 文件并补齐便携目录中的相对路径：
+/// - `preserve_file_codes` 为 true 时保留文件字段码（没写则补 `%F`），并尝试将相对 `Icon` 解析为同目录图标文件；
+/// - `set_default_working_dir` 为 true 且未写 `Path` 时，把 `.desktop` 所在目录设为默认工作目录。
+fn load_portable_desktop_keyfile(
+    desktop_path: &Path,
+    preserve_file_codes: bool,
+    set_default_working_dir: bool,
+) -> Result<(glib::KeyFile, String), OpenError> {
+    let fallback_name = desktop_path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| desktop_path.display().to_string());
+    let key_file = glib::KeyFile::new();
+    key_file
+        .load_from_file(desktop_path, glib::KeyFileFlags::KEEP_TRANSLATIONS)
+        .map_err(|error| OpenError::Launch {
+            application: fallback_name.clone(),
+            reason: error.message().to_owned(),
+        })?;
+    let display_name = key_file
+        .string(DESKTOP_ENTRY, "Name")
+        .map(String::from)
+        .unwrap_or_else(|_| fallback_name.clone());
+    let not_started = |reason: String| OpenError::Launch {
+        application: display_name.clone(),
+        reason,
+    };
+    if key_file.string(DESKTOP_ENTRY, "Type").as_deref() != Ok("Application") {
+        return Err(not_started(
+            "the desktop entry is not an application".to_owned(),
+        ));
+    }
+    resolve_sibling_exec(
+        &key_file,
+        desktop_path,
+        preserve_file_codes,
+        set_default_working_dir,
+    );
+    if preserve_file_codes {
+        ensure_exec_takes_files(&key_file);
+        resolve_sibling_icon(&key_file, desktop_path);
+    }
+    if DesktopAppInfo::from_keyfile(&key_file).is_none() {
+        return Err(not_started(
+            "the program specified in Exec was not found".to_owned(),
+        ));
+    }
+    Ok((key_file, display_name))
+}
+
+/// 当 `.desktop` 里的 `Exec` 写着相对名（例如解压目录里的 `blender` 或 `./blender`）时，
+/// 检查 `.desktop` 同目录是否存在可执行文件，存在则改写成绝对路径（同步修正相对 `TryExec`）。
+fn resolve_sibling_exec(
+    key_file: &glib::KeyFile,
+    desktop_path: &Path,
+    preserve_file_codes: bool,
+    set_default_working_dir: bool,
+) -> bool {
     let Some(parent) = desktop_path
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
@@ -228,16 +246,79 @@ fn resolve_sibling_exec(key_file: &glib::KeyFile, desktop_path: &Path) -> bool {
     let mut rebuilt = vec![command_argument(&sibling.to_string_lossy())];
     for argument in rest {
         // 无目标文件直接启动快捷方式时，文件/URL 字段码按 Desktop Entry 规范省略。
-        if matches!(argument.as_str(), "%f" | "%F" | "%u" | "%U") {
+        if !preserve_file_codes && matches!(argument.as_str(), "%f" | "%F" | "%u" | "%U") {
             continue;
         }
-        rebuilt.push(command_argument(argument));
+        // 保留原始字段码（例如 `%f`、`%F`、`%u`、`%U`），避免被 `command_argument` 转义成 `%%f`。
+        if matches!(argument.as_str(), "%f" | "%F" | "%u" | "%U") {
+            rebuilt.push(argument.clone());
+        } else {
+            rebuilt.push(command_argument(argument));
+        }
     }
     key_file.set_string(DESKTOP_ENTRY, "Exec", &rebuilt.join(" "));
-    if key_file.string(DESKTOP_ENTRY, "Path").is_err() {
+    if let Ok(try_exec) = key_file.string(DESKTOP_ENTRY, "TryExec") {
+        let try_exec_path = Path::new(try_exec.as_str());
+        if !try_exec_path.is_absolute() {
+            let sibling_try = parent.join(try_exec_path);
+            if std::fs::metadata(&sibling_try).is_ok_and(|metadata| metadata.is_file())
+                && rustix::fs::access(&sibling_try, rustix::fs::Access::EXEC_OK).is_ok()
+            {
+                key_file.set_string(DESKTOP_ENTRY, "TryExec", &sibling_try.to_string_lossy());
+            }
+        }
+    }
+    if set_default_working_dir && key_file.string(DESKTOP_ENTRY, "Path").is_err() {
         key_file.set_string(DESKTOP_ENTRY, "Path", &parent.to_string_lossy());
     }
     true
+}
+
+/// 打开文件或注册为默认程序时，若 `.desktop` 的 `Exec` 没写文件字段码，则补上 `%F` 以接收文件列表。
+fn ensure_exec_takes_files(key_file: &glib::KeyFile) {
+    let Ok(exec) = key_file.string(DESKTOP_ENTRY, "Exec") else {
+        return;
+    };
+    if !takes_files(&exec) {
+        key_file.set_string(DESKTOP_ENTRY, "Exec", &format!("{exec} %F"));
+    }
+}
+
+/// 便携目录里的 `.desktop` 常写 `Icon=blender` 且同目录自带 `blender.svg`/`blender.png`；
+/// 解析成绝对路径后，注册到用户应用目录也能直接显示正确图标。
+fn resolve_sibling_icon(key_file: &glib::KeyFile, desktop_path: &Path) {
+    let Some(parent) = desktop_path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+    else {
+        return;
+    };
+    let Ok(icon) = key_file.string(DESKTOP_ENTRY, "Icon") else {
+        return;
+    };
+    let icon = icon.trim();
+    if icon.is_empty() || Path::new(icon).is_absolute() {
+        return;
+    }
+    // 同目录里常同时存在与图标同名的可执行文件（如 `blender` 与 `blender.svg`）：
+    // 只匹配带图标后缀的文件，避免误把二进制本身当成图标。
+    let has_icon_extension = Path::new(icon).extension().is_some_and(|extension| {
+        extension.eq_ignore_ascii_case("svg")
+            || extension.eq_ignore_ascii_case("png")
+            || extension.eq_ignore_ascii_case("xpm")
+    });
+    let candidates = if has_icon_extension {
+        vec![parent.join(icon)]
+    } else {
+        vec![
+            parent.join(format!("{icon}.svg")),
+            parent.join(format!("{icon}.png")),
+            parent.join(format!("{icon}.xpm")),
+        ]
+    };
+    if let Some(found) = candidates.into_iter().find(|path| path.is_file()) {
+        key_file.set_string(DESKTOP_ENTRY, "Icon", &found.to_string_lossy());
+    }
 }
 
 /// 用 `mime_type` 的默认程序打开 `path`。
@@ -350,6 +431,10 @@ pub async fn open_paths_with(
 
 enum Program {
     Installed(DesktopAppInfo),
+    PortableDesktop {
+        key_file: glib::KeyFile,
+        display_name: String,
+    },
     Command {
         command_line: String,
         host: CommandHost,
@@ -360,47 +445,87 @@ impl Program {
     fn of(launch: ApplicationLaunch) -> Result<Self, OpenError> {
         Ok(match launch {
             ApplicationLaunch::Installed(desktop_id) => Self::Installed(installed(&desktop_id)?),
+            ApplicationLaunch::DesktopFile { path, host } => Self::portable_desktop(&path, host)?,
             ApplicationLaunch::Command { command_line, host } => {
-                Self::Command { command_line, host }
+                if let Some(desktop_path) = single_local_desktop_file(&command_line) {
+                    Self::portable_desktop(&desktop_path, host)?
+                } else {
+                    Self::Command { command_line, host }
+                }
             }
         })
     }
 
-    /// 设默认之后的命令已经是 GIO 存下的程序文件，和装了的程序一样起（要终端的套上选的终端）。
+    fn portable_desktop(desktop_path: &Path, host: CommandHost) -> Result<Self, OpenError> {
+        let (key_file, display_name) = load_portable_desktop_keyfile(desktop_path, true, false)?;
+        if host == CommandHost::Terminal {
+            key_file.set_boolean(DESKTOP_ENTRY, "Terminal", true);
+        }
+        Ok(Self::PortableDesktop {
+            key_file,
+            display_name,
+        })
+    }
+
+    /// 设默认之后的命令已经是 GIO 存下的程序文件，和装了的程序一样起（要终端的套上选的终端）；
+    /// 本地便携 `.desktop` 则补齐绝对路径和图标后注册到 `$XDG_DATA_HOME/applications/`。
     fn saved_as_default(
         launch: ApplicationLaunch,
         mime_type: &str,
     ) -> Result<(Self, Option<OpenError>), OpenError> {
-        let app = match &launch {
-            ApplicationLaunch::Installed(desktop_id) => installed(desktop_id)?,
+        match launch {
+            ApplicationLaunch::DesktopFile { path, host } => {
+                Self::register_portable_desktop(&path, host, mime_type)
+            }
             ApplicationLaunch::Command { command_line, host } => {
+                if let Some(desktop_path) = single_local_desktop_file(&command_line) {
+                    return Self::register_portable_desktop(&desktop_path, host, mime_type);
+                }
                 let flags = match host {
                     CommandHost::Direct => gio::AppInfoCreateFlags::NONE,
                     CommandHost::Terminal => gio::AppInfoCreateFlags::NEEDS_TERMINAL,
                 };
-                command_program(command_line, flags)?
+                let app = command_program(&command_line, flags)?;
+                Ok(finish_saved_default(
+                    app,
+                    mime_type,
+                    Self::Command { command_line, host },
+                ))
             }
-        };
-        let Err(error) = app.set_as_default_for_type(mime_type) else {
-            // 命令刚被存成文件，内存里的这份没有键（问 `Terminal` 会出错）：从文件重新读。
-            let saved = app
-                .filename()
-                .and_then(DesktopAppInfo::from_filename)
-                .unwrap_or(app);
-            return Ok((Self::Installed(saved), None));
-        };
-        let not_saved = OpenError::DefaultNotSaved {
-            application: app.name().into(),
-            mime_type: mime_type.to_owned(),
-            reason: error.message().to_owned(),
-        };
-        let program = match launch {
-            ApplicationLaunch::Installed(_) => Self::Installed(app),
-            ApplicationLaunch::Command { command_line, host } => {
-                Self::Command { command_line, host }
+            ApplicationLaunch::Installed(desktop_id) => {
+                let app = installed(&desktop_id)?;
+                Ok(finish_saved_default(
+                    app.clone(),
+                    mime_type,
+                    Self::Installed(app),
+                ))
             }
-        };
-        Ok((program, Some(not_saved)))
+        }
+    }
+
+    fn register_portable_desktop(
+        desktop_path: &Path,
+        host: CommandHost,
+        mime_type: &str,
+    ) -> Result<(Self, Option<OpenError>), OpenError> {
+        let (key_file, display_name) = load_portable_desktop_keyfile(desktop_path, true, false)?;
+        if host == CommandHost::Terminal {
+            key_file.set_boolean(DESKTOP_ENTRY, "Terminal", true);
+        }
+        match save_and_set_default_portable_desktop(desktop_path, &key_file, host, mime_type) {
+            Ok(saved) => Ok((Self::Installed(saved), None)),
+            Err(reason) => Ok((
+                Self::PortableDesktop {
+                    key_file,
+                    display_name: display_name.clone(),
+                },
+                Some(OpenError::DefaultNotSaved {
+                    application: display_name,
+                    mime_type: mime_type.to_owned(),
+                    reason,
+                }),
+            )),
+        }
     }
 
     fn start(self, paths: &[PathBuf], terminal: &TerminalChoice) -> Result<(), OpenError> {
@@ -409,6 +534,25 @@ impl Program {
                 in_terminal(&app, &terminal_prefix(app.name().as_str(), terminal)?)?
             }
             Self::Installed(app) => app,
+            Self::PortableDesktop {
+                key_file,
+                display_name,
+            } => {
+                let not_started = |reason: String| OpenError::Launch {
+                    application: display_name.clone(),
+                    reason,
+                };
+                if key_file.boolean(DESKTOP_ENTRY, "Terminal").unwrap_or(false) {
+                    let prefix = terminal_prefix(&display_name, terminal)?;
+                    let exec = key_file
+                        .string(DESKTOP_ENTRY, "Exec")
+                        .map_err(|error| not_started(error.message().to_owned()))?;
+                    key_file.set_string(DESKTOP_ENTRY, "Exec", &format!("{prefix} {exec}"));
+                    key_file.set_boolean(DESKTOP_ENTRY, "Terminal", false);
+                }
+                DesktopAppInfo::from_keyfile(&key_file)
+                    .ok_or_else(|| not_started("the desktop entry is not usable".to_owned()))?
+            }
             Self::Command {
                 command_line,
                 host: CommandHost::Direct,
@@ -426,6 +570,174 @@ impl Program {
         };
         launch(&app, paths)
     }
+}
+
+fn finish_saved_default(
+    app: DesktopAppInfo,
+    mime_type: &str,
+    fallback: Program,
+) -> (Program, Option<OpenError>) {
+    match app.set_as_default_for_type(mime_type) {
+        Ok(()) => {
+            // 命令刚被存成文件，内存里的这份没有键（问 `Terminal` 会出错）：从文件重新读。
+            let saved = app
+                .filename()
+                .and_then(DesktopAppInfo::from_filename)
+                .unwrap_or(app);
+            (Program::Installed(saved), None)
+        }
+        Err(error) => (
+            fallback,
+            Some(OpenError::DefaultNotSaved {
+                application: app.name().into(),
+                mime_type: mime_type.to_owned(),
+                reason: error.message().to_owned(),
+            }),
+        ),
+    }
+}
+
+/// 命令只包含一个指向现有本地 `.desktop` 文件的路径时，按便携应用快捷方式处理。
+fn single_local_desktop_file(command_line: &str) -> Option<PathBuf> {
+    let arguments = split_command_line(command_line).ok()?;
+    if arguments.len() != 1 {
+        return None;
+    }
+    let path = Path::new(&arguments[0]);
+    let is_desktop = path
+        .extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("desktop"));
+    (is_desktop && path.is_file()).then(|| path.to_path_buf())
+}
+
+/// 将便携 `.desktop` 文件注册到 `$XDG_DATA_HOME/applications/` 并设为 `mime_type` 的默认应用。
+/// 若源文件已在用户应用目录内且无需改写终端设置，则直接关联原文件，不重复拷贝。
+fn save_and_set_default_portable_desktop(
+    source_path: &Path,
+    key_file: &glib::KeyFile,
+    host: CommandHost,
+    mime_type: &str,
+) -> Result<DesktopAppInfo, String> {
+    let applications_dir = glib::user_data_dir().join("applications");
+    if host == CommandHost::Direct && is_directly_in_directory(source_path, &applications_dir) {
+        if let Some(existing) = DesktopAppInfo::from_filename(source_path) {
+            existing
+                .set_as_default_for_type(mime_type)
+                .map_err(|error| error.message().to_owned())?;
+            return Ok(existing);
+        }
+    }
+
+    std::fs::create_dir_all(&applications_dir).map_err(|error| error.to_string())?;
+    let target_path = choose_registered_desktop_path(&applications_dir, source_path, key_file);
+    merge_mime_types(key_file, &target_path, mime_type);
+    key_file
+        .save_to_file(&target_path)
+        .map_err(|error| error.message().to_owned())?;
+    let saved = DesktopAppInfo::from_filename(&target_path)
+        .ok_or_else(|| "the registered desktop entry is not usable".to_owned())?;
+    saved
+        .set_as_default_for_type(mime_type)
+        .map_err(|error| error.message().to_owned())?;
+    Ok(saved)
+}
+
+fn is_directly_in_directory(path: &Path, directory: &Path) -> bool {
+    let Some(parent) = path.parent() else {
+        return false;
+    };
+    if parent == directory {
+        return true;
+    }
+    matches!(
+        (std::fs::canonicalize(parent), std::fs::canonicalize(directory)),
+        (Ok(parent), Ok(directory)) if parent == directory
+    )
+}
+
+/// 为便携 `.desktop` 选择注册文件名：优先用原文件名（如 `blender.desktop`）；若已存在且指向
+/// 同一可执行程序则复用并合并 MIME，若指向别的程序则追加数字后缀避免覆盖。
+fn choose_registered_desktop_path(
+    applications_dir: &Path,
+    source_path: &Path,
+    key_file: &glib::KeyFile,
+) -> PathBuf {
+    let raw_stem = source_path
+        .file_stem()
+        .map(|stem| stem.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let sanitized: String = raw_stem
+        .chars()
+        .filter(|character| {
+            character.is_ascii_alphanumeric() || matches!(character, '-' | '_' | '.')
+        })
+        .collect();
+    let stem = sanitized.trim_start_matches('.');
+    let stem = if stem.is_empty() {
+        "portable-app"
+    } else {
+        stem
+    };
+    let desired_program = exec_program(key_file);
+
+    for suffix in 0usize..1000 {
+        let file_name = if suffix == 0 {
+            format!("{stem}.desktop")
+        } else {
+            format!("{stem}-{suffix}.desktop")
+        };
+        let candidate = applications_dir.join(file_name);
+        if !candidate.exists() {
+            return candidate;
+        }
+        let existing = glib::KeyFile::new();
+        if desired_program.is_some()
+            && existing
+                .load_from_file(&candidate, glib::KeyFileFlags::NONE)
+                .is_ok()
+            && exec_program(&existing) == desired_program
+        {
+            return candidate;
+        }
+    }
+    applications_dir.join(format!("{stem}-portable.desktop"))
+}
+
+fn exec_program(key_file: &glib::KeyFile) -> Option<String> {
+    let exec = key_file.string(DESKTOP_ENTRY, "Exec").ok()?;
+    split_command_line(&exec).ok()?.into_iter().next()
+}
+
+/// 将新关联的 `mime_type`（以及同路径旧注册文件里已有的类型）合并进 `MimeType` 键，去重保序。
+fn merge_mime_types(key_file: &glib::KeyFile, target_path: &Path, mime_type: &str) {
+    let mut mime_types = Vec::<String>::new();
+    let mut push_unique = |item: &str| {
+        let trimmed = item.trim();
+        if !trimmed.is_empty() && !mime_types.iter().any(|existing| existing == trimmed) {
+            mime_types.push(trimmed.to_owned());
+        }
+    };
+    if target_path.is_file() {
+        let existing = glib::KeyFile::new();
+        if existing
+            .load_from_file(target_path, glib::KeyFileFlags::NONE)
+            .is_ok()
+        {
+            if let Ok(list) = existing.string_list(DESKTOP_ENTRY, "MimeType") {
+                for item in &list {
+                    push_unique(item.as_str());
+                }
+            }
+        }
+    }
+    if let Ok(list) = key_file.string_list(DESKTOP_ENTRY, "MimeType") {
+        for item in &list {
+            push_unique(item.as_str());
+        }
+    }
+    push_unique(mime_type);
+    let formatted = format!("{};", mime_types.join(";"));
+    key_file.set_value(DESKTOP_ENTRY, "MimeType", &formatted);
 }
 
 fn installed(desktop_id: &str) -> Result<DesktopAppInfo, OpenError> {

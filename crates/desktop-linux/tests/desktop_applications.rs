@@ -689,3 +689,153 @@ async fn program_icons_are_found_in_the_chosen_theme_then_hicolor() {
     assert_eq!(find(&named("bennu-nowhere"), Some("BennuTheme")), None);
     assert_eq!(find(&reader_icon, None), Some(fixture.reader_icon()));
 }
+
+#[tokio::test]
+async fn a_portable_desktop_file_opens_files_and_registers_as_default() {
+    let (fixture, _one_at_a_time) = fixture().await;
+    let portable_dir = fixture.documents.join("portable-blender-dir");
+    fs::create_dir_all(&portable_dir).unwrap();
+
+    // 便携目录里的可执行程序与同目录图标。
+    let portable_bin = portable_dir.join("portable-blender");
+    let record_file = fixture.records.join("portable-blender.record");
+    fs::write(
+        &portable_bin,
+        format!(
+            "#!/bin/sh\nfor arg in \"$@\"; do printf '%s\\n' \"$arg\"; done > \"{}\"\n",
+            record_file.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&portable_bin, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let portable_icon = portable_dir.join("portable-blender.svg");
+    fs::write(&portable_icon, "<svg/>").unwrap();
+
+    let portable_desktop = portable_dir.join("portable-blender.desktop");
+    fs::write(
+        &portable_desktop,
+        "[Desktop Entry]\nType=Application\nName=Portable Blender\nExec=portable-blender %f\nTryExec=portable-blender\nIcon=portable-blender\nMimeType=application/x-bennu-portable;\n",
+    )
+    .unwrap();
+
+    let first = fixture.document("scene1.blend");
+    open_paths_with(
+        vec![first.clone()],
+        ApplicationLaunch::DesktopFile {
+            path: portable_desktop.clone(),
+            host: CommandHost::Direct,
+        },
+        Some("application/x-bennu-portable".to_owned()),
+        &TerminalChoice::Automatic,
+    )
+    .await
+    .unwrap();
+
+    // 等待便携脚本写入打开的文件路径。
+    let wait_record = |path: &Path| {
+        let path = path.to_path_buf();
+        async move {
+            let deadline = Instant::now() + RECORD_TIMEOUT;
+            loop {
+                if let Ok(content) = fs::read_to_string(&path) {
+                    if !content.is_empty() {
+                        fs::remove_file(&path).ok();
+                        return content.lines().map(str::to_owned).collect::<Vec<_>>();
+                    }
+                }
+                assert!(Instant::now() < deadline, "portable app did not record");
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        }
+    };
+    assert_eq!(wait_record(&record_file).await, [text(&first)]);
+
+    // 应已注册到用户应用目录，带绝对图标路径并成为该 MIME 的默认程序。
+    let saved = default_application("application/x-bennu-portable".to_owned(), &[])
+        .await
+        .unwrap()
+        .expect("portable desktop entry should become the default");
+    assert_eq!(saved.desktop_id, "portable-blender.desktop");
+    assert_eq!(saved.name, "Portable Blender");
+    assert_eq!(saved.icon, Some(ApplicationIcon::File(portable_icon)));
+
+    // 后续直接按默认程序打开（模拟双击）。
+    let second = fixture.document("scene2.blend");
+    open_path(
+        &second,
+        "application/x-bennu-portable",
+        &TerminalChoice::Automatic,
+    )
+    .await
+    .unwrap();
+    assert_eq!(wait_record(&record_file).await, [text(&second)]);
+
+    // 即使作为命令路径传入同一 `.desktop` 并关联第二个 MIME，也应复用并合并 MimeType。
+    let third = fixture.document("scene3.blend");
+    open_paths_with(
+        vec![third.clone()],
+        ApplicationLaunch::Command {
+            command_line: desktop_linux::command_argument(&portable_desktop.to_string_lossy()),
+            host: CommandHost::Direct,
+        },
+        Some("application/x-bennu-portable-2".to_owned()),
+        &TerminalChoice::Automatic,
+    )
+    .await
+    .unwrap();
+    assert_eq!(wait_record(&record_file).await, [text(&third)]);
+
+    let registered_text =
+        fs::read_to_string(fixture.data_home.join("applications/portable-blender.desktop"))
+            .unwrap();
+    assert!(registered_text.contains("application/x-bennu-portable;"));
+    assert!(registered_text.contains("application/x-bennu-portable-2;"));
+    assert!(!fixture
+        .data_home
+        .join("applications/portable-blender-1.desktop")
+        .exists());
+
+    // 不同目录中同名的另一款便携应用注册时应递增编号，不覆盖前一个。
+    let other_dir = fixture.documents.join("portable-blender-other");
+    fs::create_dir_all(&other_dir).unwrap();
+    let other_bin = other_dir.join("portable-blender");
+    let other_record = fixture.records.join("portable-blender-other.record");
+    fs::write(
+        &other_bin,
+        format!(
+            "#!/bin/sh\nfor arg in \"$@\"; do printf '%s\\n' \"$arg\"; done > \"{}\"\n",
+            other_record.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&other_bin, fs::Permissions::from_mode(0o755)).unwrap();
+    let other_desktop = other_dir.join("portable-blender.desktop");
+    fs::write(
+        &other_desktop,
+        "[Desktop Entry]\nType=Application\nName=Other Portable\nExec=portable-blender %f\n",
+    )
+    .unwrap();
+
+    open_paths_with(
+        vec![first.clone()],
+        ApplicationLaunch::DesktopFile {
+            path: other_desktop,
+            host: CommandHost::Direct,
+        },
+        Some("application/x-bennu-portable-other".to_owned()),
+        &TerminalChoice::Automatic,
+    )
+    .await
+    .unwrap();
+    assert_eq!(wait_record(&other_record).await, [text(&first)]);
+    let other_default = default_application("application/x-bennu-portable-other".to_owned(), &[])
+        .await
+        .unwrap()
+        .expect("second portable app should register under a unique id");
+    assert_eq!(other_default.desktop_id, "portable-blender-1.desktop");
+
+    // 清理共享测试夹具中的注册文件，避免影响同进程里断言全部可见程序列表的测试。
+    let _ = fs::remove_file(fixture.data_home.join("applications/portable-blender.desktop"));
+    let _ = fs::remove_file(fixture.data_home.join("applications/portable-blender-1.desktop"));
+}

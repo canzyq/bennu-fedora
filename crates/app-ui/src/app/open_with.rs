@@ -105,9 +105,7 @@ impl FileBrowser {
                     return Task::none();
                 }
                 match chosen {
-                    Ok(Some(program)) => self.change_open_with_query(
-                        desktop_linux::command_argument(&program.to_string_lossy()),
-                    ),
+                    Ok(Some(program)) => self.choose_open_with_program(program),
                     Ok(None) => Task::none(),
                     Err(error) => {
                         self.show_global_error_from(GlobalErrorSource::Launch, error);
@@ -213,6 +211,17 @@ impl FileBrowser {
             return Task::none();
         };
         if open_with.change_query(query) {
+            other_applications_command(open_with.request())
+        } else {
+            Task::none()
+        }
+    }
+
+    fn choose_open_with_program(&mut self, program: PathBuf) -> Task<Message> {
+        let Some(open_with) = &mut self.open_with else {
+            return Task::none();
+        };
+        if open_with.choose_program_path(program) {
             other_applications_command(open_with.request())
         } else {
             Task::none()

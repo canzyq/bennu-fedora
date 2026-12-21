@@ -39,6 +39,7 @@ fn shown(rows: &[OpenWithRow<'_>]) -> Vec<String> {
             OpenWithRow::Application(application) => application.desktop_id.clone(),
             OpenWithRow::ShowAll => "show all".to_owned(),
             OpenWithRow::LoadingOthers => "loading".to_owned(),
+            OpenWithRow::DesktopFile(path) => format!("desktop {}", path.display()),
             OpenWithRow::Command(command_line) => format!("command {command_line}"),
         })
         .collect()
@@ -228,4 +229,94 @@ fn icons_are_asked_for_once_per_program_and_kept_while_open() {
         Handle::from_rgba(1, 1, vec![0, 0, 0, 255]),
     )]);
     assert!(state.icon("image.desktop").is_some());
+}
+
+#[test]
+fn fallback_without_default_preselects_set_as_default() {
+    let mut no_default = OpenWithState::new(
+        vec![PathBuf::from("/scenes/model.blend")],
+        Some("no default application".to_owned()),
+    );
+    no_default.accept_listing(
+        OpenWithTypes {
+            listed: "application/x-blender".to_owned(),
+            default_for: Some("application/x-blender".to_owned()),
+        },
+        TypeApplications::default(),
+    );
+    assert!(no_default.set_as_default());
+
+    // 已有默认程序只是启动失败时，不应替用户勾选设为默认。
+    let mut failed_default = OpenWithState::new(
+        vec![PathBuf::from("/notes/a.md")],
+        Some("launch failed".to_owned()),
+    );
+    failed_default.accept_listing(
+        markdown_types(),
+        TypeApplications {
+            default: Some(application("viewer.desktop", "Viewer")),
+            recommended: Vec::new(),
+            related: Vec::new(),
+        },
+    );
+    assert!(!failed_default.set_as_default());
+
+    // 用户手动点右键「打开方式」时，即使该类型尚无默认程序也不主动勾选。
+    let mut manual = OpenWithState::new(vec![PathBuf::from("/scenes/model.blend")], None);
+    manual.accept_listing(
+        OpenWithTypes {
+            listed: "application/x-blender".to_owned(),
+            default_for: Some("application/x-blender".to_owned()),
+        },
+        TypeApplications::default(),
+    );
+    assert!(!manual.set_as_default());
+}
+
+#[test]
+fn choosing_a_desktop_file_offers_a_desktop_entry_launch_row_until_edited() {
+    let mut state = OpenWithState::new(
+        vec![PathBuf::from("/scenes/model.blend")],
+        Some("no default".to_owned()),
+    );
+    state.accept_listing(
+        OpenWithTypes {
+            listed: "application/x-blender".to_owned(),
+            default_for: Some("application/x-blender".to_owned()),
+        },
+        TypeApplications::default(),
+    );
+    let desktop_path = PathBuf::from("/home/dexter/blender/blender.desktop");
+    assert!(state.choose_program_path(desktop_path.clone()));
+    state.accept_others(Vec::new());
+
+    assert!(state
+        .rows()
+        .contains(&OpenWithRow::DesktopFile(desktop_path.as_path())));
+    assert_eq!(
+        state.command_launch(),
+        (
+            ApplicationLaunch::DesktopFile {
+                path: desktop_path,
+                host: CommandHost::Direct,
+            },
+            Some("application/x-blender".to_owned()),
+        )
+    );
+
+    // 手动修改输入框后退回普通命令模式。
+    state.change_query("/home/dexter/blender/blender".to_owned());
+    assert!(state
+        .rows()
+        .contains(&OpenWithRow::Command("/home/dexter/blender/blender")));
+    assert_eq!(
+        state.command_launch(),
+        (
+            ApplicationLaunch::Command {
+                command_line: "/home/dexter/blender/blender".to_owned(),
+                host: CommandHost::Direct,
+            },
+            Some("application/x-blender".to_owned()),
+        )
+    );
 }

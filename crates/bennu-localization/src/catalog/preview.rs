@@ -218,6 +218,15 @@ pub(super) const ENTRIES: &[(&str, &str)] = &[
         "转换后的 Office PDF 过大（%1），最大预览大小为 %2",
     ),
     // 3D 模型预览（GLB / glTF / OBJ / FBX / PLY）
+    ("Loading 3D model...", "正在加载 3D 模型…"),
+    (
+        "Draco-compressed glTF/GLB meshes (KHR_draco_mesh_compression) are not supported yet",
+        "暂不支持 Draco 压缩的 glTF/GLB 网格（KHR_draco_mesh_compression）",
+    ),
+    (
+        "Meshopt-compressed glTF/GLB meshes (EXT_meshopt_compression) are not supported yet",
+        "暂不支持 Meshopt 压缩的 glTF/GLB 网格（EXT_meshopt_compression）",
+    ),
     ("Unsupported 3D model format", "不支持的 3D 模型格式"),
     ("Could not read this 3D model: %1", "无法读取这个 3D 模型：%1"),
     (

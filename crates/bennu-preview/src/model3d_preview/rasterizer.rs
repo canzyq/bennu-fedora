@@ -450,19 +450,26 @@ fn shade_vertex(
     fill_dir: Vec3,
     rim_dir: Vec3,
 ) -> [f32; 3] {
+    // 暗色/高金属度 PBR 材质保留最低漫反射底色，避免在深色工作室背景下融进底色
+    let albedo = [
+        base[0].max(0.10),
+        base[1].max(0.10),
+        base[2].max(0.10),
+    ];
     let hemi = normal.y * 0.5 + 0.5;
-    let ambient = 0.22 + 0.14 * hemi;
+    let ambient = 0.25 + 0.16 * hemi;
     let key = normal.dot(key_dir).max(0.0);
     let fill = normal.dot(fill_dir).max(0.0);
     let rim = normal.dot(rim_dir).max(0.0);
 
-    // Blinn-Phong 柔和镜面高光
+    // Blinn-Phong 柔和镜面高光 + 边缘轮廓光
     let half_vec = (key_dir + view_dir).normalize_or_zero();
-    let spec = normal.dot(half_vec).max(0.0).powi(24) * 0.22;
+    let spec = normal.dot(half_vec).max(0.0).powi(20) * 0.28;
+    let fresnel = (1.0 - normal.dot(view_dir).abs()).powi(3) * 0.12;
 
-    let r = base[0] * (ambient + key * 0.72 + fill * 0.22 + rim * 0.14) + spec;
-    let g = base[1] * (ambient + key * 0.71 + fill * 0.25 + rim * 0.16) + spec;
-    let b = base[2] * (ambient + key * 0.69 + fill * 0.30 + rim * 0.20) + spec;
+    let r = albedo[0] * (ambient + key * 0.72 + fill * 0.24 + rim * 0.16) + spec + fresnel;
+    let g = albedo[1] * (ambient + key * 0.71 + fill * 0.26 + rim * 0.18) + spec + fresnel;
+    let b = albedo[2] * (ambient + key * 0.69 + fill * 0.30 + rim * 0.20) + spec + fresnel;
     [r, g, b]
 }
 

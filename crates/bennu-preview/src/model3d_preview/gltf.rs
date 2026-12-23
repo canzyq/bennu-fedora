@@ -4,6 +4,7 @@
 use std::collections::HashMap;
 use std::path::Path;
 
+use bennu_localization::tr;
 use base64::Engine as _;
 use glam::{Mat3, Mat4, Quat, Vec3};
 use serde::Deserialize;
@@ -19,6 +20,8 @@ const CHUNK_BIN: u32 = 0x004E_4942; // "BIN\0"
 
 #[derive(Deserialize, Default)]
 struct GltfRoot {
+    #[serde(default, rename = "extensionsRequired")]
+    extensions_required: Vec<String>,
     #[serde(default)]
     scene: Option<usize>,
     #[serde(default)]
@@ -71,7 +74,14 @@ impl GltfNode {
         let t = self.translation.map(Vec3::from_array).unwrap_or(Vec3::ZERO);
         let r = self
             .rotation
-            .map(|q| Quat::from_xyzw(q[0], q[1], q[2], q[3]).normalize())
+            .map(|q| {
+                let raw = Quat::from_xyzw(q[0], q[1], q[2], q[3]);
+                if raw.length_squared() > 1e-8 {
+                    raw.normalize()
+                } else {
+                    Quat::IDENTITY
+                }
+            })
             .unwrap_or(Quat::IDENTITY);
         let s = self.scale.map(Vec3::from_array).unwrap_or(Vec3::ONE);
         Mat4::from_scale_rotation_translation(s, r, t)
@@ -94,6 +104,8 @@ struct GltfPrimitive {
     material: Option<usize>,
     #[serde(default = "default_tri_mode")]
     mode: u32,
+    #[serde(default)]
+    extensions: Option<HashMap<String, serde_json::Value>>,
 }
 
 fn default_tri_mode() -> u32 {
@@ -212,6 +224,33 @@ fn build_gltf_scene(
     root: &GltfRoot,
     embedded_bin: Option<&[u8]>,
 ) -> Result<Model3dScene, String> {
+    let mut saw_draco = root
+        .extensions_required
+        .iter()
+        .any(|e| e == "KHR_draco_mesh_compression");
+    let mut saw_meshopt = root
+        .extensions_required
+        .iter()
+        .any(|e| e == "EXT_meshopt_compression");
+    if !saw_draco {
+        saw_draco = root.meshes.iter().any(|m| {
+            m.primitives.iter().any(|p| {
+                p.extensions
+                    .as_ref()
+                    .is_some_and(|ex| ex.contains_key("KHR_draco_mesh_compression"))
+            })
+        });
+    }
+    if !saw_meshopt {
+        saw_meshopt = root.meshes.iter().any(|m| {
+            m.primitives.iter().any(|p| {
+                p.extensions
+                    .as_ref()
+                    .is_some_and(|ex| ex.contains_key("EXT_meshopt_compression"))
+            })
+        });
+    }
+
     // 1. 解析所有 buffer（内嵌 BIN、data URI 或同级外部 .bin）
     let mut buffers: Vec<Vec<u8>> = Vec::with_capacity(root.buffers.len());
     for (idx, buf) in root.buffers.iter().enumerate() {
@@ -302,6 +341,19 @@ fn build_gltf_scene(
         }
     }
 
+    if builder.positions.is_empty() {
+        if saw_draco {
+            return Err(tr!(
+                "Draco-compressed glTF/GLB meshes (KHR_draco_mesh_compression) are not supported yet"
+            ));
+        }
+        if saw_meshopt {
+            return Err(tr!(
+                "Meshopt-compressed glTF/GLB meshes (EXT_meshopt_compression) are not supported yet"
+            ));
+        }
+    }
+
     builder.finish()
 }
 
@@ -379,7 +431,10 @@ fn append_mesh(
         let Some(&pos_acc) = prim.attributes.get("POSITION") else {
             continue;
         };
-        let positions = read_vec3_accessor(root, buffers, pos_acc)?;
+        // 若某个图元用了 Draco/稀疏缓冲等无 bufferView 的结构，跳过该图元并在汇总时给出清晰提示
+        let Ok(positions) = read_vec3_accessor(root, buffers, pos_acc) else {
+            continue;
+        };
         if positions.is_empty() {
             continue;
         }
@@ -427,7 +482,10 @@ fn append_mesh(
         }
 
         let indices: Vec<u32> = if let Some(idx_acc) = prim.indices {
-            read_indices_accessor(root, buffers, idx_acc)?
+            match read_indices_accessor(root, buffers, idx_acc) {
+                Ok(v) => v,
+                Err(_) => continue,
+            }
         } else {
             (0..positions.len() as u32).collect()
         };

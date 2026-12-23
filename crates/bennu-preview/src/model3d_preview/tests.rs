@@ -255,6 +255,82 @@ fn rejects_corrupt_or_oversized_inputs_without_panicking() {
     assert!(parse_model3d(Path::new("bad.fbx"), Model3dFormat::Fbx, b"garbage").is_err());
 }
 
+#[test]
+fn reports_draco_compression_clearly_and_handles_zero_quaternion() {
+    let draco_json = serde_json::json!({
+        "asset": { "version": "2.0" },
+        "extensionsRequired": ["KHR_draco_mesh_compression"],
+        "meshes": [{
+            "primitives": [{
+                "attributes": { "POSITION": 0 },
+                "extensions": { "KHR_draco_mesh_compression": { "bufferView": 0 } }
+            }]
+        }],
+        "accessors": [{ "componentType": 5126, "count": 3, "type": "VEC3" }]
+    });
+    let err = parse_model3d(
+        Path::new("draco.gltf"),
+        Model3dFormat::Gltf,
+        &serde_json::to_vec(&draco_json).unwrap(),
+    )
+    .unwrap_err();
+    assert!(err.contains("Draco"), "unexpected error: {err}");
+
+    // 零四元数不应产生 NaN
+    let mut bin = Vec::new();
+    for v in [[0.0f32, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]] {
+        for c in v {
+            bin.extend_from_slice(&c.to_le_bytes());
+        }
+    }
+    let uri = format!(
+        "data:application/octet-stream;base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(&bin)
+    );
+    let zero_q = serde_json::json!({
+        "asset": { "version": "2.0" },
+        "scene": 0,
+        "scenes": [{ "nodes": [0] }],
+        "nodes": [{ "mesh": 0, "rotation": [0.0, 0.0, 0.0, 0.0] }],
+        "meshes": [{ "primitives": [{ "attributes": { "POSITION": 0 } }] }],
+        "accessors": [{ "bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3" }],
+        "bufferViews": [{ "buffer": 0, "byteOffset": 0, "byteLength": bin.len() }],
+        "buffers": [{ "uri": uri, "byteLength": bin.len() }]
+    });
+    let scene = parse_model3d(
+        Path::new("zeroq.gltf"),
+        Model3dFormat::Gltf,
+        &serde_json::to_vec(&zero_q).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(scene.stats.triangles, 1);
+}
+
+#[test]
+fn model3d_loading_shows_spinner_immediately_without_500ms_blank_delay() {
+    use crate::image_preview_viewport::ImagePreviewViewport;
+    use crate::preview::{ImageView, PreviewState};
+    use crate::preview_reveal::RevealPhase;
+
+    let vp = ImagePreviewViewport::default();
+    let img_view = ImageView {
+        viewport: &vp,
+        display_scale: 1.0,
+        info: None,
+        loading_backdrop: None,
+        zoom_detail: crate::zoom_tiles::ZoomDetail::None,
+    };
+
+    assert_eq!(
+        RevealPhase::of(&PreviewState::Loading("mesh.glb".into()), &img_view),
+        RevealPhase::Content
+    );
+    assert_eq!(
+        RevealPhase::of(&PreviewState::Loading("notes.txt".into()), &img_view),
+        RevealPhase::Waiting
+    );
+}
+
 fn build_minimal_binary_fbx() -> Vec<u8> {
     fn encode_node(name: &str, props: &[u8], num_props: u32, children: &[u8], base_offset: usize) -> Vec<u8> {
         let has_children = !children.is_empty();

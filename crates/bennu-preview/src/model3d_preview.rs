@@ -100,7 +100,11 @@ impl ModelTexture {
     pub fn from_bytes(bytes: &[u8]) -> Option<Self> {
         let decoded = ::image::load_from_memory(bytes).ok()?;
         let resized = if decoded.width() > MAX_TEXTURE_EDGE || decoded.height() > MAX_TEXTURE_EDGE {
-            decoded.thumbnail(MAX_TEXTURE_EDGE, MAX_TEXTURE_EDGE)
+            decoded.resize(
+                MAX_TEXTURE_EDGE,
+                MAX_TEXTURE_EDGE,
+                ::image::imageops::FilterType::Triangle,
+            )
         } else {
             decoded
         };

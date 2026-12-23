@@ -12,7 +12,8 @@ use crate::engine::SqlitePreviewState;
 use crate::file_facts_panel::file_facts_panel;
 use crate::font_preview_panel::font_preview_panel;
 use crate::image_preview_panel::docked_image_panel;
-use crate::loading_hint::loading_hint;
+use crate::loading_hint::{loading_hint, loading_model3d_hint};
+use crate::model3d_preview::Model3dFormat;
 use crate::model3d_preview_panel::docked_model3d_preview_panel;
 use crate::operation_progress::remote_preview_download_panel;
 use crate::preview::{
@@ -69,9 +70,10 @@ where
     };
     let phase = RevealPhase::of(preview, &image_view);
     let panel: Element<'a, Message> = match preview {
-        // 连着看图时上一张垫着，新图第一帧到了才换（不闪「加载中」）。
-        PreviewState::Loading(_) => match image_view.loading_backdrop {
+        // 连着看图时上一张垫着，新图第一帧到了才换（不闪「加载中」）；3D 模型立刻显示加载动画。
+        PreviewState::Loading(path) => match image_view.loading_backdrop {
             Some(backdrop) => image(backdrop),
+            None if Model3dFormat::from_path(path).is_some() => loading_model3d_hint(path),
             None => loading_hint(),
         },
         PreviewState::DownloadingRemoteFile(download) => {

@@ -36,9 +36,14 @@ pub(crate) enum RevealPhase {
 
 impl RevealPhase {
     /// 只有还在加载、又没有上一张图垫着时是在等；垫着上一张图时下一张到了直接换（不淡），
-    /// 看着就是一张接一张。
+    /// 看着就是一张接一张。3D 模型解析较慢，立刻展示加载动画，不留 500ms 空白。
     pub(crate) fn of(preview: &PreviewState, image_view: &ImageView<'_>) -> Self {
         match (preview, image_view.loading_backdrop) {
+            (PreviewState::Loading(path), None)
+                if crate::model3d_preview::Model3dFormat::from_path(path).is_some() =>
+            {
+                Self::Content
+            }
             (PreviewState::Loading(_), None) => Self::Waiting,
             _ => Self::Content,
         }

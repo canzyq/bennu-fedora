@@ -83,6 +83,9 @@ pub mod document_preview_panel;
 // 字体预览：解码进程排好的样张，加字体信息。
 pub mod font_preview;
 mod font_preview_panel;
+// 3D 模型预览（GLB / glTF / OBJ / FBX / PLY）：解析与交互式软件光栅化面板。
+pub mod model3d_preview;
+mod model3d_preview_panel;
 // SQLite 预览面板（表列表/数据网格/SQL 查询），标签行与滚动接线由宿主注入。
 pub mod sqlite_preview_panel;
 // SQLite 查询结果和 CSV 表格共用的网格画法。

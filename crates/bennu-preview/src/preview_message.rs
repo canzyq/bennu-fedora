@@ -31,6 +31,7 @@ pub enum PreviewMessage {
     FileSizeMeasured(crate::engine::FileSizeMeasured),
     DocumentPreview(DocumentPreviewMessage),
     SqlitePreview(SqlitePreviewMessage),
+    Model3d(crate::model3d_preview::Model3dPreviewMessage),
     RemotePreviewCache(RemotePreviewCacheMessage),
     AnimatedImagePreviewLoaded(PathBuf, u64, Result<AnimatedImagePreview, String>),
     OriginalImagePreviewLoaded(PathBuf, u64, Result<OriginalImagePreview, String>),

@@ -101,6 +101,7 @@ pub enum PreviewContent {
     PagedDocument(Box<PagedDocumentPreview>),
     Sqlite(SqliteDatabasePreview),
     Font(Box<crate::font_preview::FontPreview>),
+    Model3d(Box<crate::model3d_preview::Model3dPreview>),
     Image(ImagePreviewContent),
     AnimatedImage(AnimatedImagePreview),
     Audio {

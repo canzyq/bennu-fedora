@@ -294,6 +294,7 @@ impl PreviewHost {
             PreviewPathKind::Archive
             | PreviewPathKind::Sqlite
             | PreviewPathKind::Font
+            | PreviewPathKind::Model3d
             | PreviewPathKind::Text => {
                 let window_command = self
                     .engine

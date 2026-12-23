@@ -217,4 +217,32 @@ pub(super) const ENTRIES: &[(&str, &str)] = &[
         "Converted Office PDF is too large to preview (%1). Maximum preview size is %2.",
         "转换后的 Office PDF 过大（%1），最大预览大小为 %2",
     ),
+    // 3D 模型预览（GLB / glTF / OBJ / FBX / PLY）
+    ("Unsupported 3D model format", "不支持的 3D 模型格式"),
+    ("Could not read this 3D model: %1", "无法读取这个 3D 模型：%1"),
+    (
+        "This 3D model is larger than %1 and cannot be previewed",
+        "此 3D 模型超过 %1，无法预览",
+    ),
+    ("This 3D model contains no geometry", "此 3D 模型不包含几何数据"),
+    ("This 3D model contains no valid vertices", "此 3D 模型不包含有效顶点"),
+    (
+        "This 3D model has too many vertices to preview safely",
+        "此 3D 模型顶点数过多，无法安全预览",
+    ),
+    (
+        "This 3D model has too many triangles to preview safely",
+        "此 3D 模型三角面过多，无法安全预览",
+    ),
+    ("Shaded", "着色"),
+    ("Wire Overlay", "线框叠加"),
+    ("Wireframe", "线框"),
+    ("Normals", "法线"),
+    ("Grid", "网格"),
+    (
+        "Drag to orbit · Scroll to zoom · Double-click to reset",
+        "拖动旋转 · 滚轮缩放 · 双击复位",
+    ),
+    ("%1 · %2 points (Point Cloud)", "%1 · %2 个点（点云）"),
+    ("%1 · %2 vertices · %3 triangles", "%1 · %2 顶点 · %3 三角面"),
 ];

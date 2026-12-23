@@ -385,6 +385,7 @@ impl FileBrowser {
             PreviewPathKind::Archive
             | PreviewPathKind::Sqlite
             | PreviewPathKind::Font
+            | PreviewPathKind::Model3d
             | PreviewPathKind::Text => {
                 let window_command =
                     self.preview_window_presentation_command(PreviewWindowProfile::Regular);

@@ -13,6 +13,7 @@ use crate::file_facts_panel::file_facts_panel;
 use crate::font_preview_panel::font_preview_panel;
 use crate::image_preview_panel::docked_image_panel;
 use crate::loading_hint::loading_hint;
+use crate::model3d_preview_panel::docked_model3d_preview_panel;
 use crate::operation_progress::remote_preview_download_panel;
 use crate::preview::{
     AudioPreviewPlayback, ImageView, PreviewContent, PreviewSize, PreviewState,
@@ -102,6 +103,7 @@ where
         PreviewState::Ready(PreviewContent::Font(font)) => {
             font_preview_panel(font, text_palette, sqlite_data_scroll)
         }
+        PreviewState::Ready(PreviewContent::Model3d(model)) => docked_model3d_preview_panel(model),
         PreviewState::Ready(PreviewContent::PagedDocument(document)) => {
             docked_document_panel(document, size, document_scroll)
         }

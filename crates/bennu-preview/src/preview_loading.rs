@@ -13,6 +13,7 @@ use file_core::{
 use crate::audio_preview::{probe_audio_preview, AudioProbeError};
 use crate::folder_preview::FolderPreview;
 use crate::font_preview::load_font_preview;
+use crate::model3d_preview::{load_model3d_preview, Model3dFormat};
 use crate::formatting::file_kind_label;
 use crate::preview::{
     ArchiveSummary, AudioPreviewDetails, FileFacts, PreviewContent, PreviewTreeEntry, TreeViewport,
@@ -46,6 +47,9 @@ pub async fn load_preview(
                 Some(PreviewPathKind::Font) => load_font_preview(path)
                     .await
                     .map(|font| PreviewContent::Font(Box::new(font))),
+                Some(PreviewPathKind::Model3d) => load_model3d_preview(path)
+                    .await
+                    .map(|model| PreviewContent::Model3d(Box::new(model))),
                 Some(PreviewPathKind::Text) => {
                     match load_initial_text_preview(path.clone(), rules).await? {
                         TextOpening::Text(opened) => Ok(PreviewContent::Text { path, opened }),
@@ -105,6 +109,8 @@ pub enum PreviewPathKind {
     Sqlite,
     /// TrueType、OpenType 字体和字体集合；WOFF 这类网页字体解码进程不认，只给文件卡片。
     Font,
+    /// 3D 模型（GLB / glTF / OBJ / FBX / PLY）。
+    Model3d,
     /// 静态图和动图：是不是动图打开时看内容（尺寸探测）。
     Image,
     Video,
@@ -120,8 +126,9 @@ impl PreviewPathKind {
             PreviewPathKind::Document => Some(PreviewSizeLimitKind::Document),
             PreviewPathKind::Sqlite => Some(PreviewSizeLimitKind::Sqlite),
             PreviewPathKind::Image => Some(PreviewSizeLimitKind::Image),
-            // 字体文件是映射进解码进程的，不整个读进内存，没有上限。
+            // 字体文件是映射进解码进程的，不整个读进内存，没有上限；3D 模型由解析器自身做 128 MiB 与顶点数预算限制。
             PreviewPathKind::Font
+            | PreviewPathKind::Model3d
             | PreviewPathKind::Video
             | PreviewPathKind::Audio
             | PreviewPathKind::Text
@@ -181,6 +188,9 @@ pub fn classify_preview_path(
     }
     if is_sfnt_font_by_name(path) {
         return Some(PreviewPathKind::Font);
+    }
+    if Model3dFormat::from_path(path).is_some() {
+        return Some(PreviewPathKind::Model3d);
     }
     if rules.matches(Kind::Text, path) || may_be_text_by_name(path) {
         return Some(PreviewPathKind::Text);

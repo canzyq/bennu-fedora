@@ -642,6 +642,7 @@ version = "0.6.2-rc.4"
 name = "bennu-preview"
 version = "0.6.2-rc.4"
 dependencies = [
+ "base64 0.22.1",
  "bennu-localization",
  "bennu-subprocess",
  "bennu-theme",
@@ -652,6 +653,8 @@ dependencies = [
  "display-renderer",
  "encoding_rs",
  "file-core",
+ "flate2",
+ "glam",
  "iced",
  "iced_renderer",
  "iced_runtime",

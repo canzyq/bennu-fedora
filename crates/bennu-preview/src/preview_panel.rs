@@ -21,6 +21,7 @@ use crate::file_facts_panel::file_facts_panel;
 use crate::font_preview_panel::font_preview_panel;
 use crate::image_preview_panel::image_preview_panel;
 use crate::loading_hint::loading_hint;
+use crate::model3d_preview_panel::model3d_preview_panel;
 use crate::media_keys::{image_keys, media_keys};
 use crate::operation_progress::remote_preview_download_panel;
 use crate::panel_text::readable_text;
@@ -190,6 +191,7 @@ where
         PreviewState::Ready(PreviewContent::Font(font)) => {
             font_preview_panel(font, text_palette, sqlite_data_scroll)
         }
+        PreviewState::Ready(PreviewContent::Model3d(model)) => model3d_preview_panel(model),
         PreviewState::Ready(PreviewContent::PagedDocument(document)) => {
             document_preview_panel(document, size, document_scroll)
         }

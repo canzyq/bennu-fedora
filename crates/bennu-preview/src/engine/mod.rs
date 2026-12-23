@@ -251,6 +251,7 @@ impl PreviewEngine {
     ) -> Result<Task<PreviewMessage>, Box<PreviewMessage>> {
         let task = match message {
             PreviewMessage::SqlitePreview(inner) => self.handle_sqlite_preview_message(inner),
+            PreviewMessage::Model3d(inner) => self.handle_model3d_message(inner),
             // 字号与换行是宿主的设置（主程序要写设置库，对话框只当次有效）。
             PreviewMessage::TextViewer(TextViewerEvent::ChangeView(change)) => {
                 return Err(Box::new(PreviewMessage::TextViewer(
@@ -416,6 +417,7 @@ mod image_info;
 mod image_session;
 mod image_viewport;
 mod media;
+mod model3d;
 mod original_image;
 mod pointer;
 mod remote_cache;

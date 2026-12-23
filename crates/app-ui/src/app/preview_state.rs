@@ -170,6 +170,7 @@ impl FileBrowser {
     pub(super) fn preview_content_presented(&mut self, on_network_mount: bool) -> Task<Message> {
         let focus_viewer = self.preview_engine.preview_load_surface
             == bennu_preview::engine::PreviewLoadSurface::StandaloneWindow
+            && self.preview_engine.preview_window == Some(self.focused_window)
             && self.preview_engine.preview_takes_keyboard();
         let waveform = if on_network_mount {
             Task::none()

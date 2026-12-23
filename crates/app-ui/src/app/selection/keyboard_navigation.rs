@@ -228,6 +228,7 @@ impl FileBrowser {
         // 空格驱动的加载会话面向独立窗口:异步回流时窗口尺寸/聚焦动作
         // 全部照旧;面板发起的会话经 sync_right_dock_panels 另行标注。
         self.preview_engine.preview_load_surface = PreviewLoadSurface::StandaloneWindow;
+        self.preview_engine.focus_window_on_present = true;
         // 内部“先关后开”会复位固定状态；切换预览内容时必须保留用户设定的固定。
         let pinned = self.preview_engine.preview_window_pinned;
         let close_window_command = self.close_preview_window();
@@ -240,16 +241,32 @@ impl FileBrowser {
     }
 
     /// 打开预览的后半段：登记目标和钉住，再进会话诞生的边界。
-    /// 空格先关窗再走这里；←/→ 换图在原来的窗口里直接走这里。
+    /// 空格先关窗再走这里；←/→ 换图或键盘切换文件时在原来的窗口里直接走这里。
     pub(in crate::app) fn present_preview_target(
         &mut self,
         path: PathBuf,
         pinned: bool,
     ) -> Task<Message> {
         let kind = self.followed_entry_kind(&path).unwrap_or(FileKind::Other);
+        self.preview_engine.preview_load_surface = PreviewLoadSurface::StandaloneWindow;
         self.preview_engine.preview_shown_path = Some(path.clone());
+        // 切换目标期间先暂时解除 clear_preview 的固定守卫，确保旧音视频/文档/3D 会话被干净清理，
+        // 加载发起后再恢复用户原本的固定状态。
+        self.preview_engine.preview_window_pinned = false;
+        let task = self.open_preview_for_resolved_path(path, kind);
         self.preview_engine.preview_window_pinned = pinned;
-        self.open_preview_for_resolved_path(path, kind)
+        task
+    }
+
+    /// 键盘在当前文件夹切换文件时，目标条目是否拥有可切换的独立文件预览。
+    /// 目录与包内虚拟成员、未知二进制文件不抢占当前预览内容（用户仍可用空格主动查看其信息/目录树）。
+    pub(in crate::app) fn path_has_standalone_follow_preview(&self, path: &Path) -> bool {
+        if file_core::archive_path_identity(path) == file_core::ArchivePathIdentity::InsideArchive {
+            return false;
+        }
+        let kind = self.followed_entry_kind(path).unwrap_or(FileKind::Other);
+        kind == FileKind::File
+            && classify_preview_path(path, &self.user_config.preview_extension_rules).is_some()
     }
 
     /// 预览会话诞生的唯一边界：空格、面板、重试，以及远程下载和管理员副本的回流都从这里进。

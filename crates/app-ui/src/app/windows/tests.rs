@@ -1221,9 +1221,10 @@ fn pinned_preview_survives_main_window_pointer_press() {
 }
 
 #[test]
-fn unpinned_preview_closes_on_main_window_pointer_press() {
+fn unpinned_preview_survives_main_window_pointer_press() {
     let (mut browser, _) = FileBrowser::new(config::default_user_config());
-    browser.preview_engine.preview_window = Some(window::Id::unique());
+    let preview_window = window::Id::unique();
+    browser.preview_engine.preview_window = Some(preview_window);
 
     drop(browser.update(Message::WindowPointerPressed {
         window: browser.main_window,
@@ -1231,7 +1232,7 @@ fn unpinned_preview_closes_on_main_window_pointer_press() {
         status: iced::event::Status::Ignored,
     }));
 
-    assert!(browser.preview_engine.preview_window.is_none());
+    assert_eq!(browser.preview_engine.preview_window, Some(preview_window));
 }
 
 #[test]
@@ -1342,15 +1343,14 @@ fn pinned_preview_survives_preview_window_unfocus() {
 }
 
 #[test]
-fn unpinned_preview_closes_when_preview_window_unfocuses() {
+fn unpinned_preview_survives_when_preview_window_unfocuses() {
     let (mut browser, _) = FileBrowser::new(config::default_user_config());
-    browser.preview_engine.preview_window = Some(window::Id::unique());
+    let preview_window = window::Id::unique();
+    browser.preview_engine.preview_window = Some(preview_window);
 
-    drop(browser.update(Message::WindowUnfocused(
-        browser.preview_engine.preview_window.unwrap(),
-    )));
+    drop(browser.update(Message::WindowUnfocused(preview_window)));
 
-    assert!(browser.preview_engine.preview_window.is_none());
+    assert_eq!(browser.preview_engine.preview_window, Some(preview_window));
 }
 
 #[test]
@@ -1359,12 +1359,12 @@ fn dragging_and_resizing_unpinned_preview_window_survives_compositor_unfocus() {
     let preview_window = window::Id::unique();
     browser.preview_engine.preview_window = Some(preview_window);
 
-    // 拖动预览窗顶栏时，合成器会先发 Unfocused，不应关闭未钉住的预览窗。
+    // 拖动预览窗顶栏时，合成器会先发 Unfocused，不应关闭预览窗。
     drop(browser.update(Message::WindowDragRequested(preview_window)));
     drop(browser.update(Message::WindowUnfocused(preview_window)));
     assert_eq!(browser.preview_engine.preview_window, Some(preview_window));
 
-    // 松手后焦点回到预览窗，保护解除；再次拖动缩放边缘同样不关闭。
+    // 拖动缩放边缘同样不关闭。
     drop(browser.update(Message::WindowFocused(preview_window)));
     drop(browser.update(Message::WindowResizeRequested(
         preview_window,
@@ -1373,10 +1373,10 @@ fn dragging_and_resizing_unpinned_preview_window_survives_compositor_unfocus() {
     drop(browser.update(Message::WindowUnfocused(preview_window)));
     assert_eq!(browser.preview_engine.preview_window, Some(preview_window));
 
-    // 缩放结束焦点回到预览窗后，真正切去别的窗口仍会按未钉住语义自动关闭。
+    // 点击项目窗口以外的区域（Unfocused）也保持预览窗打开。
     drop(browser.update(Message::WindowFocused(preview_window)));
     drop(browser.update(Message::WindowUnfocused(preview_window)));
-    assert!(browser.preview_engine.preview_window.is_none());
+    assert_eq!(browser.preview_engine.preview_window, Some(preview_window));
 }
 
 #[test]

@@ -325,7 +325,7 @@ impl PreviewEngine {
         self.preview_size = self.preview_window_content_size(profile, size);
         self.pending_preview_resize = Some(self.preview_size);
 
-        let (window, place) = match self.preview_window {
+        let (window, place, emit_presented) = match self.preview_window {
             Some(window) => {
                 let min_size = preview_min_size(profile);
                 let resize = window::set_min_size(
@@ -339,25 +339,34 @@ impl PreviewEngine {
                     window,
                     preview_window_size_for_content(self.preview_size),
                 ));
-                (window, Task::batch([resize, window::gain_focus(window)]))
+                if self.focus_window_on_present {
+                    (window, Task::batch([resize, window::gain_focus(window)]), true)
+                } else {
+                    (window, resize, false)
+                }
             }
             None => {
                 self.preview_window_pointer_y = None;
                 let (window, command) = self.open_preview_window(profile, self.preview_size);
                 self.preview_window = Some(window);
-                (window, command.discard())
+                (window, command.discard(), true)
             }
         };
         // 新开窗口时上面先清了指针位置：底部控件按新窗口重算，不沿用旧窗口的指针。
         self.reset_preview_window_bottom_controls();
         let initial_controls = self.start_preview_window_initial_controls();
+        let presented = if emit_presented {
+            Task::done(PreviewMessage::PreviewWindowPresented(window))
+        } else {
+            Task::none()
+        };
         (
             window,
             Task::batch([
                 place,
                 initial_controls,
                 measure_preview_display_command(),
-                Task::done(PreviewMessage::PreviewWindowPresented(window)),
+                presented,
             ]),
         )
     }
@@ -486,6 +495,7 @@ impl PreviewEngine {
     /// 窗口自己的状态复位（固定、信息层、窗口全屏、底部控件），取走窗口；内容归调用方处理。
     pub(super) fn dismiss_preview_window(&mut self) -> (Option<Id>, Task<PreviewMessage>) {
         self.preview_window_pinned = false;
+        self.focus_window_on_present = true;
         self.image_info_visible = false;
         if self.video_fullscreen == Some(super::video_fullscreen::VideoFullscreen::PreviewWindow) {
             self.video_fullscreen = None;
@@ -512,6 +522,18 @@ impl PreviewEngine {
             Some(owner) => open_child_window(owner, settings),
             None => window::open(settings),
         }
+    }
+
+    /// 文本或分页文档预览里的搜索条当前是否打开（打开时方向键需先确认焦点不在搜索输入框内）。
+    pub fn preview_find_bar_open(&self) -> bool {
+        self.text_preview_document
+            .as_ref()
+            .is_some_and(|doc| doc.find_bar().is_some())
+            || matches!(
+                self.preview.as_ref(),
+                Some(PreviewState::Ready(PreviewContent::PagedDocument(doc)))
+                    if doc.search().is_some()
+            )
     }
 
     /// 宿主发起原生拖动（`window::drag`）或边缘缩放（`window::drag_resize`）前登记：

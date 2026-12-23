@@ -440,21 +440,15 @@ impl FileBrowser {
     pub(super) fn handle_window_focused(&mut self, window: window::Id) -> Task<Message> {
         self.focused_window = window;
         self.system_focused_window = Some(window);
-        let close_preview = if self.preview_engine.note_window_focused(window) {
-            self.close_preview_window()
-        } else {
-            Task::none()
-        };
+        // 清理拖动保护状态，切到主窗口或其他窗口时不自动关闭预览窗口。
+        let _ = self.preview_engine.note_window_focused(window);
         if window == self.main_window {
             self.note_git_focus_returned();
-            Task::batch([
-                close_preview,
-                self.request_search_input_focus_check(
-                    crate::model::SearchInputFocusCheckOrigin::MainWindowFocused,
-                ),
-            ])
+            self.request_search_input_focus_check(
+                crate::model::SearchInputFocusCheckOrigin::MainWindowFocused,
+            )
         } else {
-            close_preview
+            Task::none()
         }
     }
 
@@ -466,11 +460,8 @@ impl FileBrowser {
         if window == self.main_window {
             self.search_history_interaction.reset();
         }
-        if self.preview_engine.should_close_unfocused_window(window) {
-            self.close_preview_window()
-        } else {
-            Task::none()
-        }
+        // 点击项目窗口以外的区域（桌面或其他应用）时不关闭预览窗口，仅通过 Space / Esc / 关闭按钮关闭。
+        Task::none()
     }
 
     pub(super) fn handle_focused_window_escape_pressed(&mut self) -> Task<Message> {
@@ -564,13 +555,8 @@ impl FileBrowser {
             _ => Task::none(),
         };
 
-        if self.preview_engine.preview_window.is_some()
-            && !self.preview_engine.preview_window_pinned
-        {
-            Task::batch([self.close_preview_window(), pointer_command])
-        } else {
-            pointer_command
-        }
+        // 主窗口点击不关闭已打开的预览窗：允许继续点选/键盘浏览文件并实时同步预览。
+        pointer_command
     }
 
     pub(super) fn dismiss_floating(&mut self) -> Task<Message> {

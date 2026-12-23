@@ -94,6 +94,9 @@ impl FileBrowser {
             }
             Some(FixedKey::TabNumber(_)) => return Task::none(),
             Some(FixedKey::Move(movement)) => {
+                if self.preview_engine.preview_window == Some(self.focused_window) {
+                    return self.handle_preview_window_move_key(movement, status);
+                }
                 return self.route_file_content_key(
                     FileContentKey::Move(movement),
                     routing_context(
@@ -295,12 +298,36 @@ impl FileBrowser {
         self.focused_window == self.main_window && !self.main_window_dialog_is_open()
     }
 
+    /// 预览窗聚焦时按方向/翻页/Home/End 键：未被预览内控件（如媒体进度/音量、搜索输入、
+    /// 图片左右翻图、文件夹树展开）捕获时，用于在当前文件夹内切换文件并联动更新预览。
+    fn handle_preview_window_move_key(
+        &mut self,
+        movement: crate::shortcuts::SelectionMove,
+        status: event::Status,
+    ) -> Task<Message> {
+        if status == event::Status::Captured
+            || !self.file_browser_content_shortcuts_enabled_ignoring_preview_window()
+        {
+            return Task::none();
+        }
+        if self.preview_engine.preview_find_bar_open() {
+            return bennu_preview::text_find_bar::unless_find_input_focused(
+                Message::PreviewWindowMoveKeyConfirmed(movement),
+            );
+        }
+        self.move_file_selection_from_preview(movement)
+    }
+
     pub(super) fn file_browser_content_shortcuts_enabled(&self) -> bool {
+        self.file_browser_content_shortcuts_enabled_ignoring_preview_window()
+            && self.preview_engine.preview_window != Some(self.focused_window)
+    }
+
+    pub(super) fn file_browser_content_shortcuts_enabled_ignoring_preview_window(&self) -> bool {
         !self.main_window_dialog_is_open()
             && self.context_menu.is_none()
             && self.settings_window != Some(self.focused_window)
             && self.properties_window != Some(self.focused_window)
-            && self.preview_engine.preview_window != Some(self.focused_window)
             && self.renaming.is_none()
             && self.shortcut_capture.is_none()
             && !self.operation_queue.is_panel_open()

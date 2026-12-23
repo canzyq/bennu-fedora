@@ -34,6 +34,42 @@ impl FileBrowser {
         Task::batch([hover, self.sync_preview_panel(), info, folder_tree])
     }
 
+    /// 独立预览窗口打开时，若活动窗格选中了同一文件夹下另一个支持预览的文件，
+    /// 就地切换预览内容（保留原窗口、不抢占主窗口焦点）；固定模式下不随主窗口被动切换。
+    pub(crate) fn sync_standalone_preview_window(&mut self) -> Task<Message> {
+        if self.preview_engine.preview_window.is_none()
+            || self.preview_engine.preview_window_pinned
+        {
+            return Task::none();
+        }
+        self.sync_standalone_preview_to_selected(false)
+    }
+
+    /// 在预览窗口内主动用方向键切文件时，即使预览窗处于固定状态也允许就地切换到新文件并保持固定。
+    pub(in crate::app) fn sync_standalone_preview_after_preview_key_move(&mut self) -> Task<Message> {
+        if self.preview_engine.preview_window.is_none() {
+            return Task::none();
+        }
+        let pinned = self.preview_engine.preview_window_pinned;
+        self.sync_standalone_preview_to_selected(pinned)
+    }
+
+    fn sync_standalone_preview_to_selected(&mut self, preserve_pinned: bool) -> Task<Message> {
+        let Some(path) = self.tab().selected.clone() else {
+            return Task::none();
+        };
+        if self.preview_engine.preview_shown_path.as_deref() == Some(path.as_path()) {
+            return Task::none();
+        }
+        if !self.path_has_standalone_follow_preview(&path) {
+            return Task::none();
+        }
+        // 仅当焦点本来就在预览窗口时才保持预览窗聚焦；在主窗口用键盘浏览时不抢走主窗口焦点。
+        self.preview_engine.focus_window_on_present =
+            self.preview_engine.preview_window == Some(self.focused_window);
+        self.present_preview_target(path, preserve_pinned)
+    }
+
     fn sync_preview_panel(&mut self) -> Task<Message> {
         if !self.right_dock.layout().shows(DockPanel::Preview)
             || self.preview_session_held_by_window()

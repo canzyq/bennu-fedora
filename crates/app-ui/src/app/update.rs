@@ -38,6 +38,7 @@ impl FileBrowser {
         // 交互入口(拖拽起手、菜单、选择变化……)顺手调用,面板内容随时可能被
         // 清掉;不把槽拆开,就只能在出口重新对齐一次。面板关闭时是空操作。
         let right_preview_panel_command = self.sync_right_dock_panels();
+        let standalone_preview_command = self.sync_standalone_preview_window();
         let fullscreen_command = self.sync_main_window_video_fullscreen();
         // 预览区域的大小由窗口、右侧面板宽度和分隔条、终端开关一起决定，改它的入口很多：
         // 在出口比一次，变了才让引擎重新看放大后要多少像素（超大图要补读露出来的块）。
@@ -55,6 +56,7 @@ impl FileBrowser {
         Task::batch([
             command,
             right_preview_panel_command,
+            standalone_preview_command,
             fullscreen_command,
             preview_surface_command,
             entry_tags_command,
@@ -1126,6 +1128,13 @@ impl FileBrowser {
                 }
             }
             Message::PreviewWindowCloseKeyConfirmed => self.close_focused_preview_window(),
+            Message::PreviewWindowMoveKeyConfirmed(movement) => {
+                if self.preview_engine.preview_window == Some(self.focused_window) {
+                    self.move_file_selection_from_preview(movement)
+                } else {
+                    Task::none()
+                }
+            }
             Message::RenameInputChanged(value) => self.apply_rename_input_change(value),
             Message::RenameInputUndoRequested => self.undo_rename_input_change(),
             Message::RenameInputRedoRequested => self.redo_rename_input_change(),

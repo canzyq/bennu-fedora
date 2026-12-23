@@ -798,6 +798,8 @@ pub(crate) enum Message {
     RenameInputFocusChecked(bool),
     /// 预览窗里的预览键不是在搜索条里打字：关预览。
     PreviewWindowCloseKeyConfirmed,
+    /// 预览窗里的方向/翻页键不是在搜索条里打字：切换当前文件夹选中文件并同步预览。
+    PreviewWindowMoveKeyConfirmed(crate::shortcuts::SelectionMove),
     RenameInputChanged(String),
     RenameInputUndoRequested,
     RenameInputRedoRequested,

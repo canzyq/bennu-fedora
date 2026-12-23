@@ -59,6 +59,42 @@ impl FileBrowser {
         }
     }
 
+    /// 独立预览窗口聚焦时的键盘切文件：在当前文件夹内移动光标（列表/多栏视图下 ←/→ 也按
+    /// 上一项/下一项切换，图标视图按二维网格移动），并在新选中文件支持预览时就地切换预览内容。
+    pub(crate) fn move_file_selection_from_preview(
+        &mut self,
+        movement: SelectionMove,
+    ) -> Task<Message> {
+        if !self.file_browser_content_shortcuts_enabled_ignoring_preview_window() {
+            return Task::none();
+        }
+        self.type_ahead.clear();
+        let cursor_move = SelectionMove::cursor(movement.step);
+        let move_task = match self.tab().view_mode() {
+            BrowserViewMode::Icons => self.move_file_selection_in_icon_grid(cursor_move),
+            BrowserViewMode::List => {
+                let step = match cursor_move.step {
+                    MoveStep::Left => MoveStep::Up,
+                    MoveStep::Right => MoveStep::Down,
+                    other => other,
+                };
+                self.move_file_selection_in_visible_list(step, MoveExtent::Cursor)
+            }
+            BrowserViewMode::Columns => {
+                let step = match cursor_move.step {
+                    MoveStep::Left => MoveStep::Up,
+                    MoveStep::Right => MoveStep::Down,
+                    other => other,
+                };
+                self.move_file_selection_in_column(step, MoveExtent::Cursor)
+            }
+        };
+        Task::batch([
+            move_task,
+            self.sync_standalone_preview_after_preview_key_move(),
+        ])
+    }
+
     fn move_file_selection_in_icon_grid(&mut self, movement: SelectionMove) -> Task<Message> {
         let pane_id = self.active_pane_id();
         let selected = self.tab().selected.clone();

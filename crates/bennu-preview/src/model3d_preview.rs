@@ -20,16 +20,16 @@ use iced::Point;
 
 pub use rasterizer::{render_scene, RenderQuality, RenderTheme};
 
-/// 单个模型文件大小上限（128 MiB），防止恶意或超大扫描文件撑爆内存。
-pub const MAX_MODEL_FILE_BYTES: u64 = 128 * 1024 * 1024;
-/// 解析顶点上限。
-pub(crate) const MAX_PARSED_VERTICES: usize = 2_000_000;
-/// 解析三角形上限。
-pub(crate) const MAX_PARSED_TRIANGLES: usize = 2_000_000;
+/// 单个模型文件大小上限（512 MiB），防止异常超大文件撑爆内存。
+pub const MAX_MODEL_FILE_BYTES: u64 = 512 * 1024 * 1024;
+/// 解析顶点上限（支持高精度 3D 扫描与高模 GLB/FBX/OBJ/PLY）。
+pub(crate) const MAX_PARSED_VERTICES: usize = 16_000_000;
+/// 内存中保留的三角面上限；超过该数量的高模自动按步长均匀抽稀，不再报错拒绝预览。
+const MAX_STORED_TRIANGLES: usize = 800_000;
 /// 交互拖动时的 LOD 三角形上限（保证旋转流畅）。
 const INTERACTIVE_TRIANGLE_BUDGET: usize = 80_000;
 /// 静止高质量渲染的三角形上限。
-const IDLE_TRIANGLE_BUDGET: usize = 350_000;
+const IDLE_TRIANGLE_BUDGET: usize = 400_000;
 /// 材质默认漫反射色（中性黏土灰）。
 pub(crate) const DEFAULT_BASE_COLOR: [f32; 3] = [0.76, 0.79, 0.84];
 /// 单张漫反射贴图下采样上限边长（加快软件光栅化采样）。
@@ -177,6 +177,11 @@ pub(crate) struct SceneBuilder {
     pub(crate) uvs: Vec<[f32; 2]>,
     pub(crate) triangles: Vec<[u32; 3]>,
     pub(crate) tri_textures: Vec<u16>,
+    /// 原始总三角面数（高模抽稀前）。
+    pub(crate) total_triangles: usize,
+    /// 自适应抽稀步长（1 = 无抽稀；每超 `MAX_STORED_TRIANGLES` 翻倍并原地减半）。
+    tri_stride: usize,
+    tri_seen: usize,
     pub(crate) textures: Vec<ModelTexture>,
     pub(crate) meshes: usize,
     pub(crate) materials: usize,
@@ -195,6 +200,9 @@ impl SceneBuilder {
             uvs: Vec::new(),
             triangles: Vec::new(),
             tri_textures: Vec::new(),
+            total_triangles: 0,
+            tri_stride: 1,
+            tri_seen: 0,
             textures: Vec::new(),
             meshes: 0,
             materials: 0,
@@ -234,13 +242,30 @@ impl SceneBuilder {
     }
 
     pub(crate) fn push_triangle(&mut self, a: u32, b: u32, c: u32, tex: u16) -> Result<(), String> {
-        if self.triangles.len() >= MAX_PARSED_TRIANGLES {
-            return Err(tr!("This 3D model has too many triangles to preview safely"));
-        }
         let n = self.positions.len() as u32;
         if a < n && b < n && c < n && a != b && b != c && a != c {
-            self.triangles.push([a, b, c]);
-            self.tri_textures.push(tex);
+            self.total_triangles += 1;
+            let seen = self.tri_seen;
+            self.tri_seen += 1;
+            if seen % self.tri_stride == 0 {
+                if self.triangles.len() >= MAX_STORED_TRIANGLES {
+                    // 原地保留偶数下标并翻倍抽稀步长，保证 O(1) 内存上限且覆盖全模型
+                    let mut write = 0;
+                    for read in (0..self.triangles.len()).step_by(2) {
+                        self.triangles[write] = self.triangles[read];
+                        self.tri_textures[write] = self.tri_textures[read];
+                        write += 1;
+                    }
+                    self.triangles.truncate(write);
+                    self.tri_textures.truncate(write);
+                    self.tri_stride = self.tri_stride.saturating_mul(2);
+                    if seen % self.tri_stride != 0 {
+                        return Ok(());
+                    }
+                }
+                self.triangles.push([a, b, c]);
+                self.tri_textures.push(tex);
+            }
         }
         Ok(())
     }
@@ -282,30 +307,74 @@ impl SceneBuilder {
         }
         let min_y = (min.y - center.y) * inv_scale;
 
-        // 补算缺失或退化的法线（按面法线加权累加，得到平滑法线）
+        let original_vertices = self.positions.len();
+        let original_triangles = self.total_triangles.max(self.triangles.len());
         let is_point_cloud = self.triangles.is_empty();
-        if !is_point_cloud {
-            let mut accum = vec![Vec3::ZERO; self.positions.len()];
-            for &[ia, ib, ic] in &self.triangles {
-                let pa = self.positions[ia as usize];
-                let pb = self.positions[ib as usize];
-                let pc = self.positions[ic as usize];
-                let fn_vec = (pb - pa).cross(pc - pa);
-                if fn_vec.length_squared() > 1e-12 {
-                    accum[ia as usize] += fn_vec;
-                    accum[ib as usize] += fn_vec;
-                    accum[ic as usize] += fn_vec;
+
+        // 若高模经过抽稀，压缩顶点数组只保留被引用的顶点，大幅减少每帧投影开销与内存占用
+        if !is_point_cloud && self.tri_stride > 1 {
+            let mut remap = vec![u32::MAX; self.positions.len()];
+            let mut new_pos = Vec::new();
+            let mut new_norm = Vec::new();
+            let mut new_col = Vec::new();
+            let mut new_uv = Vec::new();
+            for tri in &mut self.triangles {
+                for idx in tri.iter_mut() {
+                    let old = *idx as usize;
+                    let mapped = remap[old];
+                    if mapped == u32::MAX {
+                        let next = new_pos.len() as u32;
+                        remap[old] = next;
+                        new_pos.push(self.positions[old]);
+                        new_norm.push(self.normals[old]);
+                        new_col.push(self.colors[old]);
+                        new_uv.push(self.uvs[old]);
+                        *idx = next;
+                    } else {
+                        *idx = mapped;
+                    }
                 }
             }
-            for (i, n) in self.normals.iter_mut().enumerate() {
-                if !self.has_explicit_normals || !n.is_finite() || n.length_squared() < 1e-8 {
-                    let computed = accum[i];
-                    *n = if computed.length_squared() > 1e-12 {
-                        computed.normalize()
+            self.positions = new_pos;
+            self.normals = new_norm;
+            self.colors = new_col;
+            self.uvs = new_uv;
+        }
+
+        // 补算缺失或退化的法线（已有完整法线时跳过全量累加，提速高模加载）
+        if !is_point_cloud {
+            let needs_recompute = !self.has_explicit_normals
+                || self
+                    .normals
+                    .iter()
+                    .any(|n| !n.is_finite() || n.length_squared() < 1e-8);
+            if needs_recompute {
+                let mut accum = vec![Vec3::ZERO; self.positions.len()];
+                for &[ia, ib, ic] in &self.triangles {
+                    let pa = self.positions[ia as usize];
+                    let pb = self.positions[ib as usize];
+                    let pc = self.positions[ic as usize];
+                    let fn_vec = (pb - pa).cross(pc - pa);
+                    if fn_vec.length_squared() > 1e-12 {
+                        accum[ia as usize] += fn_vec;
+                        accum[ib as usize] += fn_vec;
+                        accum[ic as usize] += fn_vec;
+                    }
+                }
+                for (i, n) in self.normals.iter_mut().enumerate() {
+                    if !self.has_explicit_normals || !n.is_finite() || n.length_squared() < 1e-8 {
+                        let computed = accum[i];
+                        *n = if computed.length_squared() > 1e-12 {
+                            computed.normalize()
+                        } else {
+                            Vec3::Y
+                        };
                     } else {
-                        Vec3::Y
-                    };
-                } else {
+                        *n = n.normalize();
+                    }
+                }
+            } else {
+                for n in &mut self.normals {
                     *n = n.normalize();
                 }
             }
@@ -320,8 +389,8 @@ impl SceneBuilder {
         }
 
         let stats = Model3dStats {
-            vertices: self.positions.len(),
-            triangles: self.triangles.len(),
+            vertices: original_vertices,
+            triangles: original_triangles,
             meshes: self.meshes.max(1),
             materials: self.materials,
             bounds_size,

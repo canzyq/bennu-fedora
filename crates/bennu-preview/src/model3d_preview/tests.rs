@@ -331,6 +331,33 @@ fn model3d_loading_shows_spinner_immediately_without_500ms_blank_delay() {
     );
 }
 
+#[test]
+fn high_poly_models_decimate_gracefully_without_error() {
+    let mut builder = SceneBuilder::new(Model3dFormat::Glb);
+    for i in 0..1000 {
+        let f = i as f32 * 0.01;
+        builder
+            .push_vertex(
+                glam::Vec3::new(f, (f * 3.0).sin(), (f * 2.0).cos()),
+                Some(glam::Vec3::Y),
+                DEFAULT_BASE_COLOR,
+                [0.0, 0.0],
+            )
+            .unwrap();
+    }
+    // 推送超过 MAX_STORED_TRIANGLES 的 900,000 个三角面，验证自动抽稀不报错且统计保留真实面数
+    for i in 0..900_000u32 {
+        let a = i % 998;
+        let b = a + 1;
+        let c = a + 2;
+        builder.push_triangle(a, b, c, NO_TEXTURE).unwrap();
+    }
+    let scene = builder.finish().unwrap();
+    assert_eq!(scene.stats.triangles, 900_000);
+    assert!(scene.triangles.len() <= 800_000);
+    assert!(scene.triangles.len() >= 400_000);
+}
+
 fn build_minimal_binary_fbx() -> Vec<u8> {
     fn encode_node(name: &str, props: &[u8], num_props: u32, children: &[u8], base_offset: usize) -> Vec<u8> {
         let has_children = !children.is_empty();

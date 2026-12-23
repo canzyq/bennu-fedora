@@ -10,8 +10,8 @@ use glam::{EulerRot, Mat3, Mat4, Quat, Vec3};
 use super::{Model3dFormat, Model3dScene, SceneBuilder, DEFAULT_BASE_COLOR, NO_TEXTURE};
 
 const BINARY_MAGIC: &[u8; 21] = b"Kaydara FBX Binary  \0";
-/// 防止 zlib 压缩炸弹：单个 FBX 数组解压上限 64 MiB。
-const MAX_ZLIB_ARRAY_BYTES: usize = 64 * 1024 * 1024;
+/// 防止 zlib 压缩炸弹：单个 FBX 数组解压上限 256 MiB。
+const MAX_ZLIB_ARRAY_BYTES: usize = 256 * 1024 * 1024;
 
 #[derive(Debug, Default)]
 struct FbxGeometry {

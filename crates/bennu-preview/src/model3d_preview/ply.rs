@@ -4,9 +4,10 @@
 use glam::Vec3;
 
 use super::{
-    Model3dFormat, Model3dScene, SceneBuilder, DEFAULT_BASE_COLOR, MAX_PARSED_TRIANGLES,
-    MAX_PARSED_VERTICES, NO_TEXTURE,
+    Model3dFormat, Model3dScene, SceneBuilder, DEFAULT_BASE_COLOR, MAX_PARSED_VERTICES, NO_TEXTURE,
 };
+
+const MAX_PLY_FACES: usize = 32_000_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PlyEncoding {
@@ -115,7 +116,7 @@ pub(crate) fn parse_ply(bytes: &[u8]) -> Result<Model3dScene, String> {
                 if *name == "vertex" && count > MAX_PARSED_VERTICES {
                     return Err("PLY vertex count exceeds safety limit".to_owned());
                 }
-                if *name == "face" && count > MAX_PARSED_TRIANGLES {
+                if *name == "face" && count > MAX_PLY_FACES {
                     return Err("PLY face count exceeds safety limit".to_owned());
                 }
                 elements.push(PlyElement {

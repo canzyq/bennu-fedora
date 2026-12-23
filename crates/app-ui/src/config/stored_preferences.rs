@@ -236,6 +236,36 @@ pub(crate) struct StoredUserPreferences {
     /// 智能文件夹：存下的 `f:` 写法（词和筛选），侧栏里点开就是这样一次搜索。
     #[serde(default)]
     pub smart_folders: Vec<String>,
+    /// 局域网 HTTP / WebDAV 文件共享设置（参考 EchoFS）；None = 使用默认设置，保持旧快照兼容。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file_share: Option<StoredFileSharePreferences>,
+}
+
+/// 局域网文件共享的持久化选项（不含明文密码）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct StoredFileSharePreferences {
+    #[serde(default = "default_file_share_port")]
+    pub port: u16,
+    #[serde(default = "default_true")]
+    pub bind_lan: bool,
+    #[serde(default = "default_true")]
+    pub webdav_enabled: bool,
+    #[serde(default)]
+    pub read_only: bool,
+    #[serde(default)]
+    pub show_hidden: bool,
+    #[serde(default)]
+    pub auth_user: Option<String>,
+    #[serde(default)]
+    pub webui_auth: bool,
+}
+
+fn default_file_share_port() -> u16 {
+    file_share::DEFAULT_PORT
+}
+
+fn default_true() -> bool {
+    true
 }
 
 /// 收藏设备条目:fingerprint 是 LocalSend 设备身份(证书指纹)。
@@ -356,6 +386,7 @@ impl Default for StoredUserPreferences {
             super_box_mode: None,
             super_box_found_in_columns: None,
             smart_folders: Vec::new(),
+            file_share: None,
         }
     }
 }

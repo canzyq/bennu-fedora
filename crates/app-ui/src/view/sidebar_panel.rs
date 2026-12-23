@@ -94,6 +94,7 @@ pub(crate) fn sidebar_body<'a>(
     for favorite in &browser.user_config().transfer_favorite_devices {
         sidebar = sidebar.push(sidebar_local_send_device_item(browser, favorite));
     }
+    sidebar = sidebar.push(local_send::sidebar_file_share_item(browser));
     if let Some(favorites) = sidebar_favorites_section(browser) {
         sidebar = sidebar.push(favorites);
     }

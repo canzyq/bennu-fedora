@@ -16,16 +16,18 @@ pub(crate) enum AuxiliaryWindow {
     Preview,
     Transfer,
     LocalSend,
+    FileShare,
 }
 
 impl AuxiliaryWindow {
     /// 按 id 反查与退出时逐个关闭都靠它；新增种类必须加进来。
-    pub(crate) const ALL: [Self; 5] = [
+    pub(crate) const ALL: [Self; 6] = [
         Self::Settings,
         Self::Properties,
         Self::Preview,
         Self::Transfer,
         Self::LocalSend,
+        Self::FileShare,
     ];
 }
 
@@ -38,6 +40,7 @@ impl FileBrowser {
             AuxiliaryWindow::Preview => self.preview_engine.preview_window,
             AuxiliaryWindow::Transfer => self.transfer_window,
             AuxiliaryWindow::LocalSend => self.local_send_window,
+            AuxiliaryWindow::FileShare => self.file_share_window,
         }
     }
 
@@ -63,6 +66,7 @@ impl FileBrowser {
             AuxiliaryWindow::Preview => self.close_preview_window(),
             AuxiliaryWindow::Transfer => self.close_transfer_window(),
             AuxiliaryWindow::LocalSend => self.close_local_send_window(),
+            AuxiliaryWindow::FileShare => self.close_file_share_window(),
         }
     }
 }
@@ -85,6 +89,7 @@ mod tests {
                 AuxiliaryWindow::Preview => &mut browser.preview_engine.preview_window,
                 AuxiliaryWindow::Transfer => &mut browser.transfer_window,
                 AuxiliaryWindow::LocalSend => &mut browser.local_send_window,
+                AuxiliaryWindow::FileShare => &mut browser.file_share_window,
             };
             *slot = Some(*id);
         }

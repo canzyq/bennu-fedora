@@ -283,6 +283,10 @@ impl FileBrowser {
                 .with_key_hint(key_hint(ShortcutTarget::Builtin(action)))
             })
             .collect::<Vec<_>>();
+        entries.push(
+            BoxEntry::new(EntryKind::Feature, tr!("File Share"), BoxTarget::FileShare)
+                .with_keywords("file_share http webdav echofs"),
+        );
         if let Some(subject) = self.keyboard_action_subject() {
             let applicable = self.applicable_actions(&subject);
             let own = applicable
@@ -519,6 +523,7 @@ impl FileBrowser {
             ]),
             BoxTarget::Folder(path) => self.navigate_to(path, NavigationMode::RecordHistory),
             BoxTarget::SmartFolder(query) => self.open_smart_folder(&query),
+            BoxTarget::FileShare => self.open_file_share_window(),
         }
     }
 

@@ -265,6 +265,7 @@ impl ContextMenuPreferences {
                 && match entry.item {
                     FileAreaMenuItem::FileChecksum => target_kind == FileMenuTargetKind::File,
                     FileAreaMenuItem::AddToFavorites => target_kind == FileMenuTargetKind::Folder,
+                    FileAreaMenuItem::ShareFolder => target_kind == FileMenuTargetKind::Folder,
                     FileAreaMenuItem::BatchRename => selection.can_batch_rename,
                     FileAreaMenuItem::CreateSymlink => selection.can_create_symlink,
                     FileAreaMenuItem::ConvertFormat => selection.can_convert,

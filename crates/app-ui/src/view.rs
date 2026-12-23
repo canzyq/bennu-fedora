@@ -22,6 +22,7 @@ mod context_menu_settings;
 mod convert;
 mod dialog;
 mod file_context_menu;
+mod file_share_window;
 mod file_view_settings;
 mod floating_panels;
 mod font_settings;
@@ -88,6 +89,7 @@ pub(crate) use toolbar::layout_tests as toolbar_layout_tests;
 pub(crate) use window_chrome::{main_toolbar_height, window_shell};
 
 pub(crate) use address_bar::address_input_id;
+pub(crate) use file_share_window::{file_share_header, view_file_share_window};
 pub(crate) use info_panel_text::{info_panel_text, InfoPanelText};
 pub(crate) use local_send_tiles::device_icon;
 pub(crate) use local_send_window::{local_send_header, view_local_send_window};

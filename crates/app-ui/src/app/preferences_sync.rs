@@ -117,6 +117,9 @@ impl FileBrowser {
         if before.terminal_emulator != after.terminal_emulator {
             self.terminal_emulator = after.terminal_emulator.clone();
         }
+        if before.file_share != after.file_share && !self.file_share.is_running() {
+            self.sync_file_share_inputs_from_config();
+        }
         if before.visible_column_count != after.visible_column_count {
             self.forget_column_widths();
         }

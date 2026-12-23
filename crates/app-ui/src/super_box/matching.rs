@@ -42,6 +42,8 @@ pub(crate) enum BoxTarget {
     Folder(PathBuf),
     /// 智能文件夹：它存的 `f:` 写法。
     SmartFolder(String),
+    /// 局域网 HTTP / WebDAV 文件共享窗口。
+    FileShare,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

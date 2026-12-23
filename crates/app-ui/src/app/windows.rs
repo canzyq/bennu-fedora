@@ -218,6 +218,7 @@ impl FileBrowser {
             Some(AuxiliaryWindow::Preview) => tr!("Preview - Bennu"),
             Some(AuxiliaryWindow::Transfer) => tr!("Send to Phone - Bennu"),
             Some(AuxiliaryWindow::LocalSend) => tr!("LocalSend - Bennu"),
+            Some(AuxiliaryWindow::FileShare) => tr!("File Share - Bennu"),
             None if self.active_search().is_some() => tr!("Search - Bennu"),
             None => "Bennu".to_owned(),
         }
@@ -489,7 +490,8 @@ impl FileBrowser {
                 kind @ (AuxiliaryWindow::Properties
                 | AuxiliaryWindow::Preview
                 | AuxiliaryWindow::Transfer
-                | AuxiliaryWindow::LocalSend),
+                | AuxiliaryWindow::LocalSend
+                | AuxiliaryWindow::FileShare),
             ) => return self.close_auxiliary_window_of(kind),
             None => {}
         }

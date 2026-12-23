@@ -173,6 +173,7 @@ impl FileBrowser {
         self.transfer_port_input = self.user_config.transfer_port.to_string();
         self.transfer_download_dir_input = self.configured_transfer_download_dir();
         self.transfer_pin_input = self.user_config.transfer_receive_pin.clone();
+        self.sync_file_share_inputs_from_config();
         // 常驻 LocalSend 服务随启动环境就绪后启动（此处用户配置已加载）。
         self.start_or_restart_local_send_service();
         start_search_service

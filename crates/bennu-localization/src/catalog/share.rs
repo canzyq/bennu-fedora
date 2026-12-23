@@ -1,0 +1,76 @@
+//! 局域网文件共享（HTTP Web UI + WebDAV，参考 EchoFS）。
+
+pub(super) const ENTRIES: &[(&str, &str)] = &[
+    ("File Share", "文件共享"),
+    ("File Share - Bennu", "文件共享 - Bennu"),
+    ("Share Folder...", "共享文件夹…"),
+    ("Share via HTTP / WebDAV...", "通过 HTTP / WebDAV 共享…"),
+    ("Shared folder", "共享文件夹"),
+    ("Choose folder...", "选择文件夹…"),
+    ("Choose folder to share", "选择要共享的文件夹"),
+    ("No folder selected", "未选择文件夹"),
+    ("Start sharing", "开始共享"),
+    ("Stop sharing", "停止共享"),
+    ("Starting server...", "正在启动服务…"),
+    ("Sharing active", "正在共享"),
+    ("Server stopped", "服务已停止"),
+    ("Access address", "访问地址"),
+    ("Copy link", "复制链接"),
+    ("Open in browser", "在浏览器中打开"),
+    (
+        "Scan to browse, preview, and transfer files on your phone: %1",
+        "手机扫码即可浏览、预览与互传文件：%1",
+    ),
+    (
+        "WebDAV network drive: mount %1 in Finder, Explorer, or file managers.",
+        "WebDAV 网络磁盘：可在访达、资源管理器或文件管理器中挂载 %1。",
+    ),
+    ("Server settings", "服务设置"),
+    ("Stop sharing to edit server settings.", "停止共享后可修改服务设置。"),
+    ("Listen on LAN", "监听局域网"),
+    (
+        "Allow other devices on the local network (0.0.0.0) to connect. Turn off for this computer only (127.0.0.1).",
+        "允许同一局域网内的其他设备连接（0.0.0.0）；关闭后仅限本机访问（127.0.0.1）。",
+    ),
+    ("Enable WebDAV", "启用 WebDAV"),
+    (
+        "Expose the shared folder as a read-write WebDAV network drive.",
+        "以 WebDAV 网络磁盘形式暴露共享目录，支持读写挂载。",
+    ),
+    ("Read-only mode", "只读模式"),
+    (
+        "Disallow uploads, folder creation, renaming, and deletion.",
+        "禁止上传、新建文件夹、重命名与删除操作。",
+    ),
+    ("Share hidden files", "共享隐藏文件"),
+    (
+        "Include files and folders starting with a dot.",
+        "包含以点号开头的隐藏文件与文件夹。",
+    ),
+    ("Authentication", "身份验证"),
+    (
+        "Optional HTTP Basic Auth for WebDAV and Web UI management actions.",
+        "可选 HTTP Basic 认证，用于保护 WebDAV 与网页管理操作。",
+    ),
+    ("Require login to browse Web UI", "网页浏览也需要登录"),
+    (
+        "Also require username and password for read-only browser access.",
+        "开启后，浏览器只读访问与下载也需要输入用户名和密码。",
+    ),
+    ("Access logs", "访问日志"),
+    ("No requests yet.", "还没有收到访问请求。"),
+    ("Clear logs", "清空日志"),
+    ("Enter a valid port (1–65535).", "请输入有效的端口号（1–65535）。"),
+    ("Could not start file share: %1", "无法启动文件共享：%1"),
+    (
+        "Port %1 is already in use. Choose another port.",
+        "端口 %1 已被占用，请更换其他端口。",
+    ),
+    (
+        "Only local folders can be shared via HTTP / WebDAV.",
+        "只有本地文件夹可以通过 HTTP / WebDAV 共享。",
+    ),
+    ("Control panel", "控制面板"),
+    ("%1 request(s)", "%1 条记录"),
+    ("Optional", "可选"),
+];

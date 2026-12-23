@@ -20,6 +20,7 @@ members = [
     "crates/tool-confinement",
     "crates/thumbnails",
     "crates/local-send",
+    "crates/file-share",
 ]
 resolver = "2"
 

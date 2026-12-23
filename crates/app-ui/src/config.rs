@@ -43,11 +43,12 @@ mod stored_preferences;
 mod unrecognized_settings;
 pub(crate) use stored_preferences::{
     StoredContextMenuItemEntry, StoredContextMenuLayout, StoredContextMenuLayouts, StoredDockGroup,
-    StoredFavoriteTransferDevice, StoredInfoPanel, StoredLastSearchScope, StoredListViewColumn,
-    StoredRightDock, StoredShortcutOverride, StoredToolbarIcon, StoredToolbarIconSource,
-    StoredToolbars, StoredUserPreferences, StoredWindowControlPlacement,
-    COLUMN_WIDTH_ADJUST_MODE_PER_COLUMN, COLUMN_WIDTH_ADJUST_MODE_UNIFORM,
-    LAUNCH_WINDOW_POLICY_MERGE_INTO_EXISTING, LAUNCH_WINDOW_POLICY_OPEN_NEW_WINDOW,
+    StoredFavoriteTransferDevice, StoredFileSharePreferences, StoredInfoPanel,
+    StoredLastSearchScope, StoredListViewColumn, StoredRightDock, StoredShortcutOverride,
+    StoredToolbarIcon, StoredToolbarIconSource, StoredToolbars, StoredUserPreferences,
+    StoredWindowControlPlacement, COLUMN_WIDTH_ADJUST_MODE_PER_COLUMN,
+    COLUMN_WIDTH_ADJUST_MODE_UNIFORM, LAUNCH_WINDOW_POLICY_MERGE_INTO_EXISTING,
+    LAUNCH_WINDOW_POLICY_OPEN_NEW_WINDOW,
 };
 mod user_config_loading;
 pub(crate) use user_config_loading::{
@@ -404,6 +405,34 @@ pub(crate) struct UserConfig {
     pub(crate) transfer_receive_pin: Option<String>,
     /// 转换对话框每类媒体上次提交的选项。
     pub(crate) convert_defaults: crate::model::ConvertDefaults,
+    /// 局域网 HTTP / WebDAV 文件共享设置（参考 EchoFS）。
+    pub(crate) file_share: FileSharePreferences,
+}
+
+/// 局域网文件共享持久化偏好（密码仅留内存会话，不落明文配置）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct FileSharePreferences {
+    pub(crate) port: u16,
+    pub(crate) bind_lan: bool,
+    pub(crate) webdav_enabled: bool,
+    pub(crate) read_only: bool,
+    pub(crate) show_hidden: bool,
+    pub(crate) auth_user: String,
+    pub(crate) webui_auth: bool,
+}
+
+impl Default for FileSharePreferences {
+    fn default() -> Self {
+        Self {
+            port: file_share::DEFAULT_PORT,
+            bind_lan: true,
+            webdav_enabled: true,
+            read_only: false,
+            show_hidden: false,
+            auth_user: String::new(),
+            webui_auth: false,
+        }
+    }
 }
 
 /// 谁发来的文件不用确认就收;默认收藏自动收(合并收藏前"信任设备自动收"的行为)。
@@ -533,6 +562,7 @@ pub(crate) fn default_user_config() -> UserConfig {
         transfer_accept_mode: TransferAcceptMode::AcceptFavorites,
         transfer_receive_pin: None,
         convert_defaults: crate::model::ConvertDefaults::default(),
+        file_share: FileSharePreferences::default(),
     }
 }
 
@@ -601,6 +631,7 @@ pub(crate) fn ui_thread_startup_config() -> UserConfig {
         transfer_accept_mode: TransferAcceptMode::AcceptFavorites,
         transfer_receive_pin: None,
         convert_defaults: crate::model::ConvertDefaults::default(),
+        file_share: FileSharePreferences::default(),
     }
 }
 

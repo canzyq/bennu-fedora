@@ -306,5 +306,6 @@ impl FileBrowser {
         self.cancel_file_drag_interaction();
         self.preview_engine.clear_preview();
         self.preview_engine.pending_preview_resize = None;
+        self.stop_file_share_server();
     }
 }

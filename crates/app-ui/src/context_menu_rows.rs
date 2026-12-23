@@ -134,6 +134,7 @@ fn item_section(item: FileAreaMenuItem) -> MenuSection {
         FileAreaMenuItem::NewEntry
         | FileAreaMenuItem::NewFolderFromSelection
         | FileAreaMenuItem::OpenTerminalHere
+        | FileAreaMenuItem::ShareFolder
         | FileAreaMenuItem::SendToPhone
         | FileAreaMenuItem::Actions => MenuSection::NewAndShare,
         FileAreaMenuItem::Delete => MenuSection::Delete,
@@ -391,6 +392,15 @@ fn item_row(
             IconSymbol::Terminal,
             Some(A::OpenExternalTerminal),
             Message::OpenTerminalHere(terminal_directory(menu)),
+        ),
+        (FileAreaMenuItem::ShareFolder, _) => row(
+            item.icon(),
+            None,
+            Message::FileShare(
+                crate::app::file_share::FileShareMessage::ShareFolderRequested(
+                    terminal_directory(menu),
+                ),
+            ),
         ),
         (FileAreaMenuItem::Delete, _) => delete_row(menu, shift_held),
         (FileAreaMenuItem::Properties, Some(path)) => row(

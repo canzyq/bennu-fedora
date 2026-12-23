@@ -414,8 +414,8 @@ fn stored_layout_missing_new_items_puts_them_back_where_they_belong() {
 fn file_entry_settings_rows_project_groups_to_single_rows() {
     let preferences = ContextMenuPreferences::defaults();
     let rows = preferences.settings_rows(ContextMenuSettingsPage::FileEntry);
-    // 32 项中 12 个成员被收进组面板,顶级行 = 20 行。
-    assert_eq!(rows.len(), 20);
+    // 33 项中 12 个成员被收进组面板,顶级行 = 21 行。
+    assert_eq!(rows.len(), 21);
     let group_anchors: Vec<_> = rows.iter().filter_map(|row| row.group_anchor).collect();
     assert_eq!(
         group_anchors,
@@ -440,18 +440,18 @@ fn file_entry_settings_rows_project_groups_to_single_rows() {
 #[test]
 fn file_entry_drag_moves_the_anchor_entry_only() {
     let mut preferences = ContextMenuPreferences::defaults();
-    // 复制组锚点是第 8 行(布局下标 12);拖到第 15 行(发送到手机,布局下标 27):
+    // 复制组锚点是第 8 行(布局下标 12);拖到第 16 行(发送到手机,布局下标 28):
     // 锚点条目换位,成员条目留在原下标。
-    preferences.reorder_settings_row(ContextMenuSettingsPage::FileEntry, 8, 15);
+    preferences.reorder_settings_row(ContextMenuSettingsPage::FileEntry, 8, 16);
     let rows = preferences.settings_rows(ContextMenuSettingsPage::FileEntry);
-    assert_eq!(rows[15].label, "Copy");
-    // 锚点移走后,原下标 12 由成员 Duplicate 顶上;CopyPath 前移到 24。
+    assert_eq!(rows[16].label, "Copy");
+    // 锚点移走后,原下标 12 由成员 Duplicate 顶上;CopyPath 前移到 25。
     assert_eq!(
         preferences.file_entry.entries[12].item,
         FileAreaMenuItem::Duplicate
     );
     assert_eq!(
-        preferences.file_entry.entries[24].item,
+        preferences.file_entry.entries[25].item,
         FileAreaMenuItem::CopyPath
     );
 }

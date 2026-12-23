@@ -137,6 +137,7 @@ pub(crate) mod toolbar;
 pub(crate) mod toolbar_editing;
 pub(crate) mod toolbar_file_drop;
 pub(crate) mod toolbar_icons;
+pub(crate) mod file_share;
 pub(crate) mod transfer;
 pub(crate) mod transfer_service;
 mod trash;
@@ -353,6 +354,9 @@ pub(crate) struct FileBrowser {
     pub(crate) checked_devices: transfer::CheckedDevices,
     /// LocalSend 窗口（bennu-localsend）与它的待发列表、"按 IP 添加"表单；关窗即清空。
     pub(crate) local_send_window: Option<window::Id>,
+    /// 局域网文件共享控制面板窗口（bennu-file-share）及其服务运行时。
+    pub(crate) file_share_window: Option<window::Id>,
+    pub(crate) file_share: file_share::FileShareState,
     pub(crate) local_send_staged: Vec<transfer::StagedItem>,
     pub(crate) favorite_address_form: Option<transfer::FavoriteAddressForm>,
     /// LocalSend 窗口停在"设备"还是"记录"标签（关窗不重置：下次打开还在原来那页）。
@@ -800,6 +804,8 @@ impl FileBrowser {
             transfer_tasks: transfer::TransferTasks::default(),
             checked_devices: transfer::CheckedDevices::default(),
             local_send_window: None,
+            file_share_window: None,
+            file_share: file_share::FileShareState::from_preferences(&user_config.file_share),
             local_send_staged: Vec::new(),
             favorite_address_form: None,
             local_send_page: transfer::LocalSendPage::Devices,
@@ -1008,6 +1014,12 @@ impl FileBrowser {
                     runtime.handle.device_list_watch(),
                 ));
             }
+        }
+        if let Some(runtime) = &self.file_share.runtime {
+            subscriptions.push(file_share::file_share_event_subscription(
+                runtime.generation,
+                runtime.events.resubscribe(),
+            ));
         }
         if let Some((generation, remaining)) = self.global_error_notification_countdown() {
             subscriptions.push(
@@ -1244,6 +1256,11 @@ impl FileBrowser {
                 window,
                 crate::view::local_send_header(self),
                 crate::view::view_local_send_window(self),
+            ),
+            Some(AuxiliaryWindow::FileShare) => self.single_window_view(
+                window,
+                crate::view::file_share_header(self),
+                crate::view::view_file_share_window(self),
             ),
             Some(AuxiliaryWindow::Preview) => self.view_preview_window(window),
             None => self.view_main_or_closing_window(window),

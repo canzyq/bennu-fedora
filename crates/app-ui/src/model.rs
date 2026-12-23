@@ -537,6 +537,8 @@ pub(crate) enum Message {
     AdvancedNewFolder(AdvancedNewFolderMessage),
     /// 本地文件传输:二维码下载会话、LocalSend 直推、接收确认与设置。
     Transfer(crate::app::transfer::TransferMessage),
+    /// 局域网 HTTP / WebDAV 文件共享（参考 EchoFS）。
+    FileShare(crate::app::file_share::FileShareMessage),
     FileContextMenuExpansionChanged(FileContextMenuExpansion),
     DeleteSelectedPermanently,
     ContextMenuPreviewExpansionChanged(Option<FileAreaMenuItem>),

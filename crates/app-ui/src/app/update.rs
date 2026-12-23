@@ -628,6 +628,7 @@ impl FileBrowser {
             } => self.request_archive_member_password(action, invalid_retry),
             Message::BatchRename(message) => self.handle_batch_rename_message(message),
             Message::Transfer(message) => self.handle_transfer_message(message),
+            Message::FileShare(message) => self.handle_file_share_message(message),
             Message::FileContextMenuExpansionChanged(expansion) => {
                 self.update_file_context_menu_expansion(expansion)
             }

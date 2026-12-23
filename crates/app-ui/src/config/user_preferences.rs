@@ -103,6 +103,7 @@ pub(crate) struct UserPreferences {
     pub(crate) transfer_accept_mode: TransferAcceptMode,
     pub(crate) transfer_receive_pin: Option<String>,
     pub(crate) convert_defaults: crate::model::ConvertDefaults,
+    pub(crate) file_share: crate::config::FileSharePreferences,
 }
 
 impl UserPreferences {
@@ -169,6 +170,7 @@ impl UserPreferences {
             transfer_accept_mode: config.transfer_accept_mode,
             transfer_receive_pin: config.transfer_receive_pin.clone(),
             convert_defaults: config.convert_defaults.clone(),
+            file_share: config.file_share.clone(),
         }
     }
 
@@ -234,6 +236,7 @@ impl UserPreferences {
         config.transfer_accept_mode = self.transfer_accept_mode;
         config.transfer_receive_pin = self.transfer_receive_pin.clone();
         config.convert_defaults = self.convert_defaults.clone();
+        config.file_share = self.file_share.clone();
     }
 
     pub(crate) fn to_stored(&self) -> StoredUserPreferences {
@@ -346,6 +349,21 @@ impl UserPreferences {
         stored.transfer_receive_pin = self.transfer_receive_pin.clone();
         stored.convert_defaults =
             Some(StoredConvertDefaults::from_defaults(&self.convert_defaults));
+        let default_share = crate::config::FileSharePreferences::default();
+        stored.file_share = if self.file_share == default_share {
+            None
+        } else {
+            let trimmed_user = self.file_share.auth_user.trim();
+            Some(crate::config::StoredFileSharePreferences {
+                port: self.file_share.port,
+                bind_lan: self.file_share.bind_lan,
+                webdav_enabled: self.file_share.webdav_enabled,
+                read_only: self.file_share.read_only,
+                show_hidden: self.file_share.show_hidden,
+                auth_user: (!trimmed_user.is_empty()).then(|| trimmed_user.to_owned()),
+                webui_auth: self.file_share.webui_auth,
+            })
+        };
         stored
     }
 
@@ -605,6 +623,22 @@ impl UserPreferences {
             convert_defaults: stored.convert_defaults.as_ref().map_or_else(
                 || default_preferences.convert_defaults.clone(),
                 |stored| stored.to_defaults(&mut unrecognized),
+            ),
+            file_share: stored.file_share.as_ref().map_or_else(
+                || default_preferences.file_share.clone(),
+                |s| crate::config::FileSharePreferences {
+                    port: if s.port == 0 {
+                        file_share::DEFAULT_PORT
+                    } else {
+                        s.port
+                    },
+                    bind_lan: s.bind_lan,
+                    webdav_enabled: s.webdav_enabled,
+                    read_only: s.read_only,
+                    show_hidden: s.show_hidden,
+                    auth_user: s.auth_user.clone().unwrap_or_default(),
+                    webui_auth: s.webui_auth,
+                },
             ),
         };
         InterpretedPreferences {

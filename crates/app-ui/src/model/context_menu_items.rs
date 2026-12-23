@@ -39,6 +39,7 @@ pub(crate) enum FileAreaMenuItem {
     NewEntry,
     NewFolderFromSelection,
     OpenTerminalHere,
+    ShareFolder,
     CopyPath,
     CreateSymlink,
     Delete,
@@ -50,7 +51,7 @@ pub(crate) enum FileAreaMenuItem {
     Actions,
 }
 
-pub(crate) const FILE_ENTRY_MENU_ITEMS: [FileAreaMenuItem; 32] = [
+pub(crate) const FILE_ENTRY_MENU_ITEMS: [FileAreaMenuItem; 33] = [
     FileAreaMenuItem::Open,
     FileAreaMenuItem::Run,
     FileAreaMenuItem::RunInTerminal,
@@ -76,6 +77,7 @@ pub(crate) const FILE_ENTRY_MENU_ITEMS: [FileAreaMenuItem; 32] = [
     FileAreaMenuItem::NewEntry,
     FileAreaMenuItem::NewFolderFromSelection,
     FileAreaMenuItem::OpenTerminalHere,
+    FileAreaMenuItem::ShareFolder,
     FileAreaMenuItem::CopyPath,
     FileAreaMenuItem::CreateSymlink,
     FileAreaMenuItem::SendToPhone,
@@ -86,10 +88,11 @@ pub(crate) const FILE_ENTRY_MENU_ITEMS: [FileAreaMenuItem; 32] = [
 ];
 
 /// 空白处右键菜单的项全集(条目菜单的子集)。
-pub(crate) const FILE_BLANK_MENU_ITEMS: [FileAreaMenuItem; 4] = [
+pub(crate) const FILE_BLANK_MENU_ITEMS: [FileAreaMenuItem; 5] = [
     FileAreaMenuItem::Paste,
     FileAreaMenuItem::NewEntry,
     FileAreaMenuItem::OpenTerminalHere,
+    FileAreaMenuItem::ShareFolder,
     FileAreaMenuItem::Actions,
 ];
 
@@ -178,6 +181,7 @@ impl FileAreaMenuItem {
             Self::NewEntry => tr!("New..."),
             Self::NewFolderFromSelection => tr!("New Folder with Selection"),
             Self::OpenTerminalHere => tr!("Open Terminal Here"),
+            Self::ShareFolder => tr!("Share via HTTP / WebDAV..."),
             Self::CopyPath => tr!("Copy Path"),
             Self::CreateSymlink => tr!("Create Symbolic Link"),
             Self::Delete => tr!("Delete"),
@@ -215,6 +219,7 @@ impl FileAreaMenuItem {
             Self::NewEntry => "new_entry",
             Self::NewFolderFromSelection => "new_folder_from_selection",
             Self::OpenTerminalHere => "open_terminal_here",
+            Self::ShareFolder => "share_folder",
             Self::CopyPath => "copy_path",
             Self::CreateSymlink => "create_symlink",
             Self::Delete => "delete",
@@ -252,6 +257,7 @@ impl FileAreaMenuItem {
             "new_entry" => Self::NewEntry,
             "new_folder_from_selection" => Self::NewFolderFromSelection,
             "open_terminal_here" => Self::OpenTerminalHere,
+            "share_folder" => Self::ShareFolder,
             "copy_path" => Self::CopyPath,
             "create_symlink" => Self::CreateSymlink,
             "delete" => Self::Delete,
@@ -292,6 +298,7 @@ impl FileAreaMenuItem {
             Self::NewEntry => IconSymbol::File,
             Self::NewFolderFromSelection => IconSymbol::Folder,
             Self::OpenTerminalHere => IconSymbol::Terminal,
+            Self::ShareFolder => IconSymbol::Network,
             Self::CopyPath => IconSymbol::List,
             Self::CreateSymlink => IconSymbol::Link,
             Self::SendToPhone => IconSymbol::Download,

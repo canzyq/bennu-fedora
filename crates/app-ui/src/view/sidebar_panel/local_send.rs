@@ -28,6 +28,35 @@ pub(super) fn sidebar_local_send_item(browser: &FileBrowser) -> Element<'_, Mess
     )
 }
 
+/// 局域网文件共享（HTTP / WebDAV）入口：点开控制面板窗口；共享运行中高亮提示。
+pub(super) fn sidebar_file_share_item(browser: &FileBrowser) -> Element<'_, Message> {
+    let running = browser.file_share.is_running();
+    let tone = if running {
+        IconTone::Selected
+    } else {
+        IconTone::Normal
+    };
+    let label = sidebar_label(IconSymbol::Network, &tr!("File Share"), tone);
+    button(
+        container(label)
+            .height(Length::Fill)
+            .align_y(Vertical::Center),
+    )
+    .on_press(Message::FileShare(
+        crate::app::file_share::FileShareMessage::WindowRequested,
+    ))
+    .padding(Padding {
+        top: 0.0,
+        right: SIDEBAR_ROW_PADDING_X,
+        bottom: 0.0,
+        left: SIDEBAR_ROW_PADDING_X,
+    })
+    .height(Length::Fixed(SIDEBAR_ROW_HEIGHT))
+    .width(Length::Fill)
+    .style(sidebar_row_button_style(running))
+    .into()
+}
+
 /// LocalSend 下面一台收藏的设备：点开窗口；文件拖上来松手直接发给它。不显示在不在线：
 /// 松手时的发送本身就是检测。
 pub(super) fn sidebar_local_send_device_item<'a>(

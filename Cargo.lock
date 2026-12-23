@@ -154,6 +154,7 @@ dependencies = [
  "file-core",
  "file-operations",
  "file-search",
+ "file-share",
  "hashbrown 0.16.1",
  "iced",
  "iced_runtime",
@@ -1951,6 +1952,34 @@ dependencies = [
  "tracing-subscriber",
  "xattr",
  "zip",
+]
+
+[[package]]
+name = "file-share"
+version = "0.6.2-rc.4"
+dependencies = [
+ "async_zip",
+ "axum",
+ "base64 0.22.1",
+ "chrono",
+ "fast_qr",
+ "futures-util",
+ "getifaddrs",
+ "http",
+ "httpdate",
+ "local-ip-address",
+ "mime_guess",
+ "parking_lot",
+ "percent-encoding",
+ "rand 0.9.4",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 1.0.69",
+ "tokio",
+ "tokio-util",
+ "tracing",
 ]
 
 [[package]]

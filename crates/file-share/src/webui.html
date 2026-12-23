@@ -1,0 +1,987 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bennu File Share</title>
+<style>
+:root {
+  --bg: #f6f7f9;
+  --surface: #ffffff;
+  --surface-alt: #f0f2f5;
+  --border: #e2e6ec;
+  --text: #1a1f29;
+  --muted: #647084;
+  --primary: #2563eb;
+  --primary-hover: #1d4ed8;
+  --danger: #dc2626;
+  --danger-bg: rgba(220,38,38,.09);
+  --hover: #f3f6fb;
+  --shadow: 0 6px 24px rgba(15,23,42,.08);
+  --radius: 10px;
+}
+[data-theme="dark"] {
+  --bg: #111318;
+  --surface: #1a1e26;
+  --surface-alt: #222733;
+  --border: #2d3444;
+  --text: #e8ecf4;
+  --muted: #8f9bb3;
+  --primary: #3b82f6;
+  --primary-hover: #60a5fa;
+  --danger: #f87171;
+  --danger-bg: rgba(248,113,113,.12);
+  --hover: #232938;
+  --shadow: 0 8px 28px rgba(0,0,0,.35);
+}
+* { box-sizing: border-box; }
+html, body {
+  margin: 0; padding: 0;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Noto Sans SC", sans-serif;
+  background: var(--bg); color: var(--text);
+  min-height: 100vh;
+}
+button, input { font: inherit; color: inherit; }
+a { color: inherit; text-decoration: none; }
+
+.topbar {
+  position: sticky; top: 0; z-index: 20;
+  background: var(--surface); border-bottom: 1px solid var(--border);
+  padding: 12px 20px; display: flex; flex-wrap: wrap; gap: 10px; align-items: center;
+}
+.brand {
+  display: flex; align-items: center; gap: 8px;
+  font-weight: 700; font-size: 16px; margin-right: 8px;
+}
+.brand-dot {
+  width: 10px; height: 10px; border-radius: 50%; background: var(--primary);
+}
+.breadcrumbs {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 4px;
+  flex: 1 1 240px; min-width: 0; font-size: 14px;
+}
+.crumb {
+  padding: 4px 8px; border-radius: 6px; cursor: pointer;
+  color: var(--muted); transition: background .15s, color .15s;
+  max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.crumb:hover { background: var(--hover); color: var(--text); }
+.crumb.current { color: var(--text); font-weight: 600; }
+.crumb-sep { color: var(--muted); opacity: .5; user-select: none; }
+
+.toolbar {
+  max-width: 1180px; margin: 16px auto 0; padding: 0 20px;
+  display: flex; flex-wrap: wrap; gap: 10px; align-items: center;
+}
+.search-box {
+  flex: 1 1 220px; position: relative;
+}
+.search-box input {
+  width: 100%; padding: 8px 12px 8px 34px;
+  border: 1px solid var(--border); border-radius: 8px;
+  background: var(--surface); outline: none;
+}
+.search-box input:focus { border-color: var(--primary); }
+.search-icon {
+  position: absolute; left: 10px; top: 50%; transform: translateY(-50%);
+  color: var(--muted); pointer-events: none; font-size: 14px;
+}
+
+.btn {
+  display: inline-flex; align-items: center; gap: 6px;
+  padding: 7px 12px; border-radius: 8px; border: 1px solid var(--border);
+  background: var(--surface); cursor: pointer; font-size: 13px; font-weight: 500;
+  transition: background .15s, border-color .15s;
+}
+.btn:hover { background: var(--hover); }
+.btn.primary { background: var(--primary); border-color: var(--primary); color: #fff; }
+.btn.primary:hover { background: var(--primary-hover); }
+.btn.danger { color: var(--danger); border-color: transparent; background: var(--danger-bg); }
+.btn.icon-only { padding: 7px 9px; }
+.btn.active { border-color: var(--primary); color: var(--primary); }
+.btn:disabled { opacity: .45; cursor: not-allowed; }
+
+.main {
+  max-width: 1180px; margin: 14px auto 40px; padding: 0 20px;
+}
+.card {
+  background: var(--surface); border: 1px solid var(--border);
+  border-radius: var(--radius); overflow: hidden;
+}
+
+/* List view */
+.list-head, .list-row {
+  display: grid; grid-template-columns: minmax(0, 1fr) 105px 155px 155px;
+  gap: 8px; align-items: center; padding: 10px 14px;
+}
+.list-head {
+  background: var(--surface-alt); border-bottom: 1px solid var(--border);
+  font-size: 12px; font-weight: 600; color: var(--muted); user-select: none;
+}
+.sort-col { cursor: pointer; display: inline-flex; align-items: center; gap: 4px; }
+.sort-col:hover { color: var(--text); }
+.list-row {
+  border-bottom: 1px solid var(--border); transition: background .12s;
+}
+.list-row:last-child { border-bottom: none; }
+.list-row:hover { background: var(--hover); }
+.name-cell {
+  display: flex; align-items: center; gap: 10px; min-width: 0; cursor: pointer;
+}
+.entry-icon { font-size: 18px; flex-shrink: 0; width: 22px; text-align: center; }
+.entry-name {
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px;
+}
+.meta-cell { font-size: 13px; color: var(--muted); white-space: nowrap; }
+.actions-cell {
+  display: flex; justify-content: flex-end; gap: 4px;
+}
+.mini-btn {
+  padding: 4px 7px; border-radius: 6px; border: 1px solid transparent;
+  background: transparent; cursor: pointer; font-size: 13px; color: var(--muted);
+}
+.mini-btn:hover { background: var(--surface-alt); color: var(--text); border-color: var(--border); }
+.mini-btn.del:hover { color: var(--danger); background: var(--danger-bg); }
+
+/* Grid view */
+.grid-wrap {
+  display: grid; grid-template-columns: repeat(auto-fill, minmax(168px, 1fr));
+  gap: 12px; padding: 14px;
+}
+.grid-tile {
+  border: 1px solid var(--border); border-radius: 10px; background: var(--surface);
+  display: flex; flex-direction: column; overflow: hidden; transition: border-color .15s, transform .12s;
+}
+.grid-tile:hover { border-color: var(--primary); }
+.tile-thumb {
+  height: 112px; background: var(--surface-alt); display: flex;
+  align-items: center; justify-content: center; cursor: pointer; overflow: hidden;
+  font-size: 36px;
+}
+.tile-thumb img { width: 100%; height: 100%; object-fit: cover; }
+.tile-body { padding: 8px 10px; display: flex; flex-direction: column; gap: 4px; }
+.tile-name {
+  font-size: 13px; font-weight: 500; overflow: hidden;
+  text-overflow: ellipsis; white-space: nowrap; cursor: pointer;
+}
+.tile-meta { font-size: 11px; color: var(--muted); display: flex; justify-content: space-between; align-items: center; }
+.tile-actions { display: flex; gap: 2px; justify-content: flex-end; padding: 0 6px 6px; }
+
+.empty {
+  padding: 56px 20px; text-align: center; color: var(--muted); font-size: 14px;
+}
+.status-bar {
+  display: flex; justify-content: space-between; align-items: center;
+  padding: 10px 14px; font-size: 12px; color: var(--muted);
+  border-top: 1px solid var(--border); background: var(--surface-alt);
+}
+
+/* Drag overlay */
+.drop-overlay {
+  position: fixed; inset: 0; z-index: 50;
+  background: rgba(37, 99, 235, 0.16); backdrop-filter: blur(2px);
+  border: 3px dashed var(--primary); display: none;
+  align-items: center; justify-content: center;
+  font-size: 20px; font-weight: 600; color: var(--primary);
+}
+.drop-overlay.show { display: flex; }
+
+/* Upload bar */
+.upload-bar {
+  max-width: 1180px; margin: 12px auto 0; padding: 0 20px; display: none;
+}
+.upload-bar.show { display: block; }
+.upload-inner {
+  background: var(--surface); border: 1px solid var(--border);
+  border-radius: 8px; padding: 10px 14px;
+}
+.progress-track {
+  height: 6px; border-radius: 99px; background: var(--surface-alt);
+  overflow: hidden; margin-top: 6px;
+}
+.progress-fill {
+  height: 100%; background: var(--primary); width: 0%; transition: width .12s;
+}
+
+/* Modal */
+.modal-backdrop {
+  position: fixed; inset: 0; z-index: 40;
+  background: rgba(0,0,0,.62); display: none;
+  align-items: center; justify-content: center; padding: 20px;
+}
+.modal-backdrop.show { display: flex; }
+.modal {
+  background: var(--surface); border: 1px solid var(--border);
+  border-radius: 12px; box-shadow: var(--shadow);
+  max-width: 92vw; max-height: 90vh; width: 420px;
+  display: flex; flex-direction: column; overflow: hidden;
+}
+.modal.wide { width: min(960px, 94vw); }
+.modal-head {
+  padding: 12px 16px; border-bottom: 1px solid var(--border);
+  display: flex; align-items: center; gap: 10px;
+}
+.modal-title {
+  flex: 1; font-weight: 600; font-size: 14px;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.modal-body {
+  padding: 16px; overflow: auto; flex: 1;
+}
+.modal-foot {
+  padding: 12px 16px; border-top: 1px solid var(--border);
+  display: flex; justify-content: flex-end; gap: 8px;
+}
+.preview-stage {
+  display: flex; align-items: center; justify-content: center;
+  min-height: 280px; max-height: 70vh; background: var(--surface-alt);
+  border-radius: 8px; overflow: auto;
+}
+.preview-stage img { max-width: 100%; max-height: 68vh; object-fit: contain; }
+.preview-stage video { max-width: 100%; max-height: 68vh; outline: none; }
+.preview-stage audio { width: 90%; }
+.preview-stage iframe { width: 100%; height: 68vh; border: none; background: #fff; }
+.preview-stage pre {
+  margin: 0; padding: 14px; width: 100%; max-height: 68vh; overflow: auto;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 13px; line-height: 1.5; white-space: pre-wrap; word-break: break-word;
+  align-self: flex-start;
+}
+.qr-box {
+  display: flex; flex-direction: column; align-items: center; gap: 12px;
+}
+.qr-box svg { width: 220px; height: 220px; border-radius: 8px; border: 1px solid var(--border); }
+.mono-box {
+  width: 100%; padding: 8px 10px; border-radius: 6px;
+  background: var(--surface-alt); border: 1px solid var(--border);
+  font-family: ui-monospace, monospace; font-size: 12px; word-break: break-all;
+}
+.field { display: flex; flex-direction: column; gap: 5px; margin-bottom: 12px; }
+.field label { font-size: 12px; color: var(--muted); }
+.field input {
+  padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px;
+  background: var(--surface-alt); outline: none;
+}
+.field input:focus { border-color: var(--primary); }
+
+.toast {
+  position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%);
+  background: #111827; color: #fff; padding: 9px 16px; border-radius: 8px;
+  font-size: 13px; z-index: 60; opacity: 0; pointer-events: none; transition: opacity .2s;
+}
+.toast.show { opacity: 1; }
+
+@media (max-width: 720px) {
+  .list-head { display: none; }
+  .list-row { grid-template-columns: minmax(0, 1fr) auto; }
+  .meta-cell { display: none; }
+}
+</style>
+</head>
+<body>
+<header class="topbar">
+  <div class="brand"><span class="brand-dot"></span><span>Bennu Share</span></div>
+  <nav class="breadcrumbs" id="breadcrumbs"></nav>
+  <button class="btn" id="btn-webdav" title="WebDAV mount info">WebDAV</button>
+  <button class="btn" id="btn-qr-dir" title="QR code for this folder">QR</button>
+  <button class="btn" id="btn-auth" style="display:none">Sign in</button>
+  <button class="btn icon-only" id="btn-theme" title="Toggle theme">◐</button>
+</header>
+
+<section class="toolbar">
+  <div class="search-box">
+    <span class="search-icon">⌕</span>
+    <input id="search" type="search" placeholder="Filter files in this folder...">
+  </div>
+  <button class="btn primary" id="btn-upload">↑ Upload</button>
+  <button class="btn" id="btn-mkdir">+ New Folder</button>
+  <button class="btn" id="btn-zip">↓ Folder ZIP</button>
+  <button class="btn icon-only active" id="btn-view-list" title="List view">☰</button>
+  <button class="btn icon-only" id="btn-view-grid" title="Grid view">⊞</button>
+  <input id="file-input" type="file" multiple hidden>
+</section>
+
+<section class="upload-bar" id="upload-bar">
+  <div class="upload-inner">
+    <div id="upload-label" style="font-size:13px;">Uploading...</div>
+    <div class="progress-track"><div class="progress-fill" id="upload-progress"></div></div>
+  </div>
+</section>
+
+<main class="main">
+  <div class="card">
+    <div id="listing"></div>
+    <div class="status-bar">
+      <span id="status-count">0 items</span>
+      <span id="status-mode"></span>
+    </div>
+  </div>
+</main>
+
+<div class="drop-overlay" id="drop-overlay">Drop files here to upload</div>
+
+<!-- Preview Modal -->
+<div class="modal-backdrop" id="preview-modal">
+  <div class="modal wide">
+    <div class="modal-head">
+      <div class="modal-title" id="preview-title"></div>
+      <button class="btn" id="preview-prev">←</button>
+      <button class="btn" id="preview-next">→</button>
+      <a class="btn" id="preview-download" download>Download</a>
+      <button class="btn" id="preview-close">✕</button>
+    </div>
+    <div class="modal-body">
+      <div class="preview-stage" id="preview-stage"></div>
+    </div>
+  </div>
+</div>
+
+<!-- Dialog Modal (QR / WebDAV / Mkdir / Rename / Auth / Delete) -->
+<div class="modal-backdrop" id="dialog-modal">
+  <div class="modal">
+    <div class="modal-head">
+      <div class="modal-title" id="dialog-title"></div>
+      <button class="btn" id="dialog-close">✕</button>
+    </div>
+    <div class="modal-body" id="dialog-body"></div>
+    <div class="modal-foot" id="dialog-foot"></div>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script>
+(() => {
+  const state = {
+    path: decodeURIComponent(location.pathname.replace(/^\/+|\/+$/g, '')),
+    entries: [],
+    breadcrumbs: [],
+    readOnly: false,
+    webdavEnabled: true,
+    authConfigured: false,
+    authenticated: true,
+    view: localStorage.getItem('bennu_share_view') || 'list',
+    sortKey: 'name',
+    sortAsc: true,
+    filter: '',
+    previewList: [],
+    previewIndex: -1,
+    authHeader: sessionStorage.getItem('bennu_share_auth') || ''
+  };
+
+  const $ = id => document.getElementById(id);
+
+  // Theme initialization
+  const savedTheme = localStorage.getItem('bennu_share_theme');
+  if (savedTheme) {
+    document.documentElement.dataset.theme = savedTheme;
+  } else if (matchMedia('(prefers-color-scheme: dark)').matches) {
+    document.documentElement.dataset.theme = 'dark';
+  }
+  $('btn-theme').onclick = () => {
+    const next = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
+    document.documentElement.dataset.theme = next;
+    localStorage.setItem('bennu_share_theme', next);
+  };
+
+  function toast(msg) {
+    const el = $('toast');
+    el.textContent = msg;
+    el.classList.add('show');
+    clearTimeout(toast._t);
+    toast._t = setTimeout(() => el.classList.remove('show'), 2200);
+  }
+
+  function authHeaders(extra = {}) {
+    const h = { ...extra };
+    if (state.authHeader) h['Authorization'] = state.authHeader;
+    return h;
+  }
+
+  function formatSize(bytes) {
+    if (bytes === 0) return '0 B';
+    const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+    const i = Math.min(Math.floor(Math.log(bytes) / Math.log(1024)), units.length - 1);
+    const val = bytes / Math.pow(1024, i);
+    return (i === 0 ? val : val.toFixed(val < 10 ? 1 : 0)) + ' ' + units[i];
+  }
+
+  function formatDate(ts) {
+    if (!ts) return '—';
+    const d = new Date(ts * 1000);
+    const pad = n => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  }
+
+  function iconFor(entry) {
+    if (entry.is_dir) return '📁';
+    switch (entry.preview_kind) {
+      case 'image': return '🖼️';
+      case 'video': return '🎬';
+      case 'audio': return '🎵';
+      case 'pdf': return '📕';
+      case 'text': return '📄';
+      default: return '📦';
+    }
+  }
+
+  function encodePathUrl(rel) {
+    if (!rel) return '/';
+    return '/' + rel.split('/').map(encodeURIComponent).join('/');
+  }
+
+  async function loadDir(path, push = true) {
+    state.path = path;
+    if (push) {
+      const targetUrl = path ? encodePathUrl(path) + '/' : '/';
+      if (location.pathname !== targetUrl) history.pushState({ path }, '', targetUrl);
+    }
+    const res = await fetch('/__bennu__/api/list?path=' + encodeURIComponent(path), {
+      headers: authHeaders()
+    });
+    if (res.status === 401) {
+      openAuthDialog(() => loadDir(path, false));
+      return;
+    }
+    if (!res.ok) {
+      toast('Failed to load directory');
+      return;
+    }
+    const data = await res.json();
+    state.entries = data.entries;
+    state.breadcrumbs = data.breadcrumbs;
+    state.readOnly = data.read_only;
+    state.webdavEnabled = data.webdav_enabled;
+    state.authConfigured = data.auth_configured;
+    state.authenticated = data.authenticated;
+    document.title = (data.path ? data.path.split('/').pop() + ' · ' : '') + data.root_name + ' · Bennu Share';
+    render();
+  }
+
+  function filteredEntries() {
+    const q = state.filter.trim().toLowerCase();
+    let items = q
+      ? state.entries.filter(e => e.name.toLowerCase().includes(q))
+      : [...state.entries];
+    items.sort((a, b) => {
+      if (a.is_dir !== b.is_dir) return a.is_dir ? -1 : 1;
+      let cmp = 0;
+      if (state.sortKey === 'size') cmp = a.size - b.size;
+      else if (state.sortKey === 'modified') cmp = (a.modified || 0) - (b.modified || 0);
+      else cmp = a.name.toLowerCase().localeCompare(b.name.toLowerCase());
+      return state.sortAsc ? cmp : -cmp;
+    });
+    return items;
+  }
+
+  function render() {
+    // Breadcrumbs
+    const bc = $('breadcrumbs');
+    bc.innerHTML = '';
+    state.breadcrumbs.forEach((b, idx) => {
+      if (idx > 0) {
+        const sep = document.createElement('span');
+        sep.className = 'crumb-sep';
+        sep.textContent = '/';
+        bc.appendChild(sep);
+      }
+      const el = document.createElement('span');
+      el.className = 'crumb' + (idx === state.breadcrumbs.length - 1 ? ' current' : '');
+      el.textContent = b.name;
+      el.onclick = () => loadDir(b.path);
+      bc.appendChild(el);
+    });
+
+    // Toolbar visibility
+    $('btn-upload').style.display = state.readOnly ? 'none' : '';
+    $('btn-mkdir').style.display = state.readOnly ? 'none' : '';
+    $('btn-webdav').style.display = state.webdavEnabled ? '' : 'none';
+    $('btn-auth').style.display = state.authConfigured ? '' : 'none';
+    $('btn-auth').textContent = state.authenticated ? 'Signed in' : 'Sign in';
+    $('btn-view-list').classList.toggle('active', state.view === 'list');
+    $('btn-view-grid').classList.toggle('active', state.view === 'grid');
+
+    const items = filteredEntries();
+    $('status-count').textContent = `${items.length} item${items.length === 1 ? '' : 's'}`;
+    const modes = [];
+    if (state.readOnly) modes.push('Read-only');
+    if (state.webdavEnabled) modes.push('WebDAV enabled');
+    $('status-mode').textContent = modes.join(' · ');
+
+    const host = $('listing');
+    host.innerHTML = '';
+    if (items.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'empty';
+      empty.textContent = state.filter ? 'No matching files.' : 'This folder is empty.';
+      host.appendChild(empty);
+      return;
+    }
+
+    if (state.view === 'grid') {
+      renderGrid(host, items);
+    } else {
+      renderList(host, items);
+    }
+  }
+
+  function sortIndicator(key) {
+    if (state.sortKey !== key) return '';
+    return state.sortAsc ? ' ▲' : ' ▼';
+  }
+
+  function toggleSort(key) {
+    if (state.sortKey === key) state.sortAsc = !state.sortAsc;
+    else { state.sortKey = key; state.sortAsc = true; }
+    render();
+  }
+
+  function renderList(host, items) {
+    const head = document.createElement('div');
+    head.className = 'list-head';
+    head.innerHTML = `
+      <span class="sort-col" data-sort="name">Name${sortIndicator('name')}</span>
+      <span class="sort-col" data-sort="size">Size${sortIndicator('size')}</span>
+      <span class="sort-col" data-sort="modified">Modified${sortIndicator('modified')}</span>
+      <span style="text-align:right">Actions</span>`;
+    head.querySelectorAll('.sort-col').forEach(el => {
+      el.onclick = () => toggleSort(el.dataset.sort);
+    });
+    host.appendChild(head);
+
+    items.forEach(entry => {
+      const row = document.createElement('div');
+      row.className = 'list-row';
+
+      const nameCell = document.createElement('div');
+      nameCell.className = 'name-cell';
+      nameCell.innerHTML = `<span class="entry-icon">${iconFor(entry)}</span><span class="entry-name"></span>`;
+      nameCell.querySelector('.entry-name').textContent = entry.name;
+      nameCell.onclick = () => openEntry(entry, items);
+
+      const sizeCell = document.createElement('div');
+      sizeCell.className = 'meta-cell';
+      sizeCell.textContent = entry.is_dir ? '—' : formatSize(entry.size);
+
+      const modCell = document.createElement('div');
+      modCell.className = 'meta-cell';
+      modCell.textContent = formatDate(entry.modified);
+
+      const actCell = document.createElement('div');
+      actCell.className = 'actions-cell';
+      appendEntryActions(actCell, entry);
+
+      row.append(nameCell, sizeCell, modCell, actCell);
+      host.appendChild(row);
+    });
+  }
+
+  function renderGrid(host, items) {
+    const wrap = document.createElement('div');
+    wrap.className = 'grid-wrap';
+    items.forEach(entry => {
+      const tile = document.createElement('div');
+      tile.className = 'grid-tile';
+
+      const thumb = document.createElement('div');
+      thumb.className = 'tile-thumb';
+      if (entry.preview_kind === 'image') {
+        const img = document.createElement('img');
+        img.loading = 'lazy';
+        img.src = entry.href;
+        img.alt = entry.name;
+        thumb.appendChild(img);
+      } else {
+        thumb.textContent = iconFor(entry);
+      }
+      thumb.onclick = () => openEntry(entry, items);
+
+      const body = document.createElement('div');
+      body.className = 'tile-body';
+      const name = document.createElement('div');
+      name.className = 'tile-name';
+      name.textContent = entry.name;
+      name.title = entry.name;
+      name.onclick = () => openEntry(entry, items);
+
+      const meta = document.createElement('div');
+      meta.className = 'tile-meta';
+      meta.textContent = entry.is_dir ? 'Folder' : formatSize(entry.size);
+      body.append(name, meta);
+
+      const acts = document.createElement('div');
+      acts.className = 'tile-actions';
+      appendEntryActions(acts, entry);
+
+      tile.append(thumb, body, acts);
+      wrap.appendChild(tile);
+    });
+    host.appendChild(wrap);
+  }
+
+  function appendEntryActions(container, entry) {
+    const dl = document.createElement('button');
+    dl.className = 'mini-btn';
+    dl.title = entry.is_dir ? 'Download ZIP' : 'Download';
+    dl.textContent = '↓';
+    dl.onclick = () => {
+      const url = entry.is_dir
+        ? '/__bennu__/api/zip?path=' + encodeURIComponent(entry.path)
+        : entry.href + '?download=1';
+      location.href = url;
+    };
+    container.appendChild(dl);
+
+    const qr = document.createElement('button');
+    qr.className = 'mini-btn';
+    qr.title = 'Share link & QR';
+    qr.textContent = '⊞';
+    qr.onclick = () => openQrDialog(location.origin + entry.href, entry.name);
+    container.appendChild(qr);
+
+    if (!state.readOnly) {
+      const ren = document.createElement('button');
+      ren.className = 'mini-btn';
+      ren.title = 'Rename';
+      ren.textContent = '✎';
+      ren.onclick = () => openRenameDialog(entry);
+      container.appendChild(ren);
+
+      const del = document.createElement('button');
+      del.className = 'mini-btn del';
+      del.title = 'Delete';
+      del.textContent = '🗑';
+      del.onclick = () => openDeleteDialog(entry);
+      container.appendChild(del);
+    }
+  }
+
+  function openEntry(entry, items) {
+    if (entry.is_dir) {
+      loadDir(entry.path);
+      return;
+    }
+    if (entry.preview_kind === 'none') {
+      location.href = entry.href + '?download=1';
+      return;
+    }
+    const previewable = items.filter(e => !e.is_dir && e.preview_kind !== 'none');
+    state.previewList = previewable;
+    state.previewIndex = previewable.findIndex(e => e.path === entry.path);
+    showPreview();
+  }
+
+  async function showPreview() {
+    const entry = state.previewList[state.previewIndex];
+    if (!entry) return;
+    $('preview-title').textContent = entry.name;
+    $('preview-download').href = entry.href + '?download=1';
+    $('preview-prev').disabled = state.previewIndex <= 0;
+    $('preview-next').disabled = state.previewIndex >= state.previewList.length - 1;
+    const stage = $('preview-stage');
+    stage.innerHTML = '';
+
+    if (entry.preview_kind === 'image') {
+      const img = document.createElement('img');
+      img.src = entry.href;
+      stage.appendChild(img);
+    } else if (entry.preview_kind === 'video') {
+      const v = document.createElement('video');
+      v.src = entry.href;
+      v.controls = true;
+      v.autoplay = true;
+      stage.appendChild(v);
+    } else if (entry.preview_kind === 'audio') {
+      const a = document.createElement('audio');
+      a.src = entry.href;
+      a.controls = true;
+      a.autoplay = true;
+      stage.appendChild(a);
+    } else if (entry.preview_kind === 'pdf') {
+      const f = document.createElement('iframe');
+      f.src = entry.href;
+      stage.appendChild(f);
+    } else if (entry.preview_kind === 'text') {
+      const pre = document.createElement('pre');
+      pre.textContent = 'Loading...';
+      stage.appendChild(pre);
+      try {
+        const res = await fetch(entry.href, { headers: authHeaders() });
+        const text = await res.text();
+        pre.textContent = text.length > 500000 ? text.slice(0, 500000) + '\n\n... (truncated)' : text;
+      } catch {
+        pre.textContent = 'Failed to load preview.';
+      }
+    }
+    $('preview-modal').classList.add('show');
+  }
+
+  function closePreview() {
+    $('preview-modal').classList.remove('show');
+    $('preview-stage').innerHTML = '';
+  }
+
+  $('preview-close').onclick = closePreview;
+  $('preview-prev').onclick = () => { if (state.previewIndex > 0) { state.previewIndex--; showPreview(); } };
+  $('preview-next').onclick = () => { if (state.previewIndex < state.previewList.length - 1) { state.previewIndex++; showPreview(); } };
+  $('preview-modal').onclick = e => { if (e.target === $('preview-modal')) closePreview(); };
+
+  // Generic dialog helper
+  function openDialog(title, bodyEl, buttons) {
+    $('dialog-title').textContent = title;
+    const body = $('dialog-body');
+    body.innerHTML = '';
+    body.appendChild(bodyEl);
+    const foot = $('dialog-foot');
+    foot.innerHTML = '';
+    buttons.forEach(b => {
+      const btn = document.createElement('button');
+      btn.className = 'btn' + (b.primary ? ' primary' : '') + (b.danger ? ' danger' : '');
+      btn.textContent = b.label;
+      btn.onclick = b.onClick;
+      foot.appendChild(btn);
+    });
+    $('dialog-modal').classList.add('show');
+  }
+  function closeDialog() { $('dialog-modal').classList.remove('show'); }
+  $('dialog-close').onclick = closeDialog;
+  $('dialog-modal').onclick = e => { if (e.target === $('dialog-modal')) closeDialog(); };
+
+  async function openQrDialog(url, label) {
+    const wrap = document.createElement('div');
+    wrap.className = 'qr-box';
+    const holder = document.createElement('div');
+    holder.textContent = 'Generating QR...';
+    const box = document.createElement('div');
+    box.className = 'mono-box';
+    box.textContent = url;
+    wrap.append(holder, box);
+
+    openDialog('Share · ' + label, wrap, [
+      {
+        label: 'Copy Link',
+        primary: true,
+        onClick: async () => {
+          try { await navigator.clipboard.writeText(url); toast('Link copied'); }
+          catch { toast('Select and copy the URL'); }
+        }
+      },
+      { label: 'Close', onClick: closeDialog }
+    ]);
+
+    const res = await fetch('/__bennu__/api/qr?url=' + encodeURIComponent(url), { headers: authHeaders() });
+    if (res.ok) holder.innerHTML = await res.text();
+    else holder.textContent = 'QR unavailable';
+  }
+
+  function openWebDavDialog() {
+    const url = location.origin + '/';
+    const wrap = document.createElement('div');
+    wrap.innerHTML = `
+      <p style="margin-top:0;font-size:13px;color:var(--muted)">
+        Mount this shared folder as a network drive in macOS Finder, Windows Explorer, Linux file managers, or mobile WebDAV apps:
+      </p>
+      <div class="mono-box">${url}</div>
+      <p style="font-size:12px;color:var(--muted);margin-bottom:0">
+        Mode: <b>${state.readOnly ? 'Read-only' : 'Read & Write'}</b>
+        ${state.authConfigured ? ' · HTTP Basic Auth enabled' : ''}
+      </p>`;
+    openDialog('WebDAV Network Drive', wrap, [
+      {
+        label: 'Copy URL',
+        primary: true,
+        onClick: async () => {
+          try { await navigator.clipboard.writeText(url); toast('WebDAV URL copied'); }
+          catch { toast('Copy the URL above'); }
+        }
+      },
+      { label: 'Close', onClick: closeDialog }
+    ]);
+  }
+
+  function openAuthDialog(onSuccess) {
+    const wrap = document.createElement('div');
+    wrap.innerHTML = `
+      <div class="field"><label>Username</label><input id="auth-user" autocomplete="username"></div>
+      <div class="field"><label>Password</label><input id="auth-pass" type="password" autocomplete="current-password"></div>`;
+    const submit = async () => {
+      const u = wrap.querySelector('#auth-user').value;
+      const p = wrap.querySelector('#auth-pass').value;
+      const header = 'Basic ' + btoa(unescape(encodeURIComponent(u + ':' + p)));
+      const res = await fetch('/__bennu__/api/auth', { headers: { Authorization: header } });
+      if (res.ok) {
+        state.authHeader = header;
+        sessionStorage.setItem('bennu_share_auth', header);
+        state.authenticated = true;
+        closeDialog();
+        toast('Signed in');
+        if (onSuccess) onSuccess();
+      } else {
+        toast('Invalid username or password');
+      }
+    };
+    openDialog('Sign in required', wrap, [
+      { label: 'Cancel', onClick: closeDialog },
+      { label: 'Sign in', primary: true, onClick: submit }
+    ]);
+    setTimeout(() => wrap.querySelector('#auth-user').focus(), 20);
+    wrap.onkeydown = e => { if (e.key === 'Enter') submit(); };
+  }
+
+  function openMkdirDialog() {
+    const wrap = document.createElement('div');
+    wrap.innerHTML = `<div class="field"><label>Folder name</label><input id="mkdir-name" placeholder="New Folder"></div>`;
+    const submit = async () => {
+      const name = wrap.querySelector('#mkdir-name').value.trim();
+      if (!name) return;
+      const res = await fetch('/__bennu__/api/mkdir', {
+        method: 'POST',
+        headers: authHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({ path: state.path, name })
+      });
+      if (res.status === 401) { closeDialog(); openAuthDialog(() => openMkdirDialog()); return; }
+      if (res.ok) { closeDialog(); toast('Folder created'); loadDir(state.path, false); }
+      else { const j = await res.json().catch(() => ({})); toast(j.error || 'Failed to create folder'); }
+    };
+    openDialog('New Folder', wrap, [
+      { label: 'Cancel', onClick: closeDialog },
+      { label: 'Create', primary: true, onClick: submit }
+    ]);
+    setTimeout(() => wrap.querySelector('#mkdir-name').focus(), 20);
+    wrap.onkeydown = e => { if (e.key === 'Enter') submit(); };
+  }
+
+  function openRenameDialog(entry) {
+    const wrap = document.createElement('div');
+    wrap.innerHTML = `<div class="field"><label>New name</label><input id="ren-name"></div>`;
+    const inp = wrap.querySelector('#ren-name');
+    inp.value = entry.name;
+    const submit = async () => {
+      const new_name = inp.value.trim();
+      if (!new_name || new_name === entry.name) { closeDialog(); return; }
+      const res = await fetch('/__bennu__/api/rename', {
+        method: 'POST',
+        headers: authHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({ path: entry.path, new_name })
+      });
+      if (res.status === 401) { closeDialog(); openAuthDialog(() => openRenameDialog(entry)); return; }
+      if (res.ok) { closeDialog(); toast('Renamed'); loadDir(state.path, false); }
+      else { const j = await res.json().catch(() => ({})); toast(j.error || 'Rename failed'); }
+    };
+    openDialog('Rename', wrap, [
+      { label: 'Cancel', onClick: closeDialog },
+      { label: 'Rename', primary: true, onClick: submit }
+    ]);
+    setTimeout(() => { inp.focus(); inp.select(); }, 20);
+    wrap.onkeydown = e => { if (e.key === 'Enter') submit(); };
+  }
+
+  function openDeleteDialog(entry) {
+    const wrap = document.createElement('div');
+    wrap.textContent = `Delete "${entry.name}"${entry.is_dir ? ' and all of its contents' : ''}? This cannot be undone.`;
+    openDialog('Confirm Delete', wrap, [
+      { label: 'Cancel', onClick: closeDialog },
+      {
+        label: 'Delete',
+        danger: true,
+        onClick: async () => {
+          const res = await fetch('/__bennu__/api/delete', {
+            method: 'POST',
+            headers: authHeaders({ 'Content-Type': 'application/json' }),
+            body: JSON.stringify({ path: entry.path })
+          });
+          if (res.status === 401) { closeDialog(); openAuthDialog(() => openDeleteDialog(entry)); return; }
+          if (res.ok) { closeDialog(); toast('Deleted'); loadDir(state.path, false); }
+          else { const j = await res.json().catch(() => ({})); toast(j.error || 'Delete failed'); }
+        }
+      }
+    ]);
+  }
+
+  async function uploadFiles(files) {
+    if (state.readOnly || !files || files.length === 0) return;
+    const bar = $('upload-bar');
+    const fill = $('upload-progress');
+    const label = $('upload-label');
+    bar.classList.add('show');
+
+    for (let i = 0; i < files.length; i++) {
+      const file = files[i];
+      label.textContent = `Uploading (${i + 1}/${files.length}): ${file.name}`;
+      fill.style.width = '0%';
+      const status = await new Promise(resolve => {
+        const xhr = new XMLHttpRequest();
+        xhr.open('POST', `/__bennu__/api/upload?path=${encodeURIComponent(state.path)}&name=${encodeURIComponent(file.name)}`);
+        if (state.authHeader) xhr.setRequestHeader('Authorization', state.authHeader);
+        xhr.upload.onprogress = e => {
+          if (e.lengthComputable) fill.style.width = Math.round((e.loaded / e.total) * 100) + '%';
+        };
+        xhr.onload = () => resolve(xhr.status);
+        xhr.onerror = () => resolve(0);
+        xhr.send(file);
+      });
+      if (status === 401) {
+        bar.classList.remove('show');
+        openAuthDialog(() => uploadFiles(Array.from(files).slice(i)));
+        return;
+      }
+      if (status < 200 || status >= 300) {
+        toast(`Upload failed: ${file.name}`);
+      }
+    }
+    bar.classList.remove('show');
+    toast(`Uploaded ${files.length} file${files.length === 1 ? '' : 's'}`);
+    loadDir(state.path, false);
+  }
+
+  // Event bindings
+  $('search').oninput = e => { state.filter = e.target.value; render(); };
+  $('btn-view-list').onclick = () => { state.view = 'list'; localStorage.setItem('bennu_share_view', 'list'); render(); };
+  $('btn-view-grid').onclick = () => { state.view = 'grid'; localStorage.setItem('bennu_share_view', 'grid'); render(); };
+  $('btn-upload').onclick = () => $('file-input').click();
+  $('file-input').onchange = e => { uploadFiles(e.target.files); e.target.value = ''; };
+  $('btn-mkdir').onclick = openMkdirDialog;
+  $('btn-zip').onclick = () => { location.href = '/__bennu__/api/zip?path=' + encodeURIComponent(state.path); };
+  $('btn-qr-dir').onclick = () => openQrDialog(location.href, state.path || 'Root');
+  $('btn-webdav').onclick = openWebDavDialog;
+  $('btn-auth').onclick = () => openAuthDialog(() => loadDir(state.path, false));
+
+  // Drag & drop upload
+  let dragDepth = 0;
+  window.addEventListener('dragenter', e => {
+    if (state.readOnly) return;
+    e.preventDefault(); dragDepth++;
+    $('drop-overlay').classList.add('show');
+  });
+  window.addEventListener('dragover', e => { if (!state.readOnly) e.preventDefault(); });
+  window.addEventListener('dragleave', () => {
+    dragDepth = Math.max(0, dragDepth - 1);
+    if (dragDepth === 0) $('drop-overlay').classList.remove('show');
+  });
+  window.addEventListener('drop', e => {
+    e.preventDefault(); dragDepth = 0;
+    $('drop-overlay').classList.remove('show');
+    if (!state.readOnly && e.dataTransfer?.files?.length) uploadFiles(e.dataTransfer.files);
+  });
+
+  // Keyboard shortcuts for preview modal
+  window.addEventListener('keydown', e => {
+    if ($('preview-modal').classList.contains('show')) {
+      if (e.key === 'Escape') closePreview();
+      else if (e.key === 'ArrowLeft') $('preview-prev').click();
+      else if (e.key === 'ArrowRight') $('preview-next').click();
+    } else if ($('dialog-modal').classList.contains('show') && e.key === 'Escape') {
+      closeDialog();
+    }
+  });
+
+  window.addEventListener('popstate', () => {
+    const p = decodeURIComponent(location.pathname.replace(/^\/+|\/+$/g, ''));
+    loadDir(p, false);
+  });
+
+  loadDir(state.path, false);
+})();
+</script>
+</body>
+</html>

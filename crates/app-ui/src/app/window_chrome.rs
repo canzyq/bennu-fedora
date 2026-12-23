@@ -51,9 +51,16 @@ impl FileBrowser {
         match frame_state {
             WindowFrameState::Restored => {
                 self.maximized_windows.remove(&window);
+                if self.preview_engine.preview_window == Some(window) {
+                    self.preview_engine.preview_window_maximized = false;
+                }
             }
             WindowFrameState::Maximized => {
                 self.maximized_windows.insert(window);
+                if self.preview_engine.preview_window == Some(window) {
+                    self.preview_engine.preview_window_maximized = true;
+                    self.preview_engine.pending_preview_resize = None;
+                }
             }
         }
         Task::none()

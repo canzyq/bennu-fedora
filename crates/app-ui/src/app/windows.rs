@@ -799,7 +799,12 @@ impl FileBrowser {
                 width,
                 height,
             );
-            if let Some(pending_size) = preview_engine.pending_preview_resize {
+            let is_fullscreen = preview_engine.video_fullscreen
+                == Some(bennu_preview::engine::video_fullscreen::VideoFullscreen::PreviewWindow);
+            if self.maximized_windows.contains(&window) || is_fullscreen {
+                preview_engine.pending_preview_resize = None;
+                preview_engine.preview_size = resized_size;
+            } else if let Some(pending_size) = preview_engine.pending_preview_resize {
                 if preview_size_matches(resized_size, pending_size) {
                     preview_engine.pending_preview_resize = None;
                     preview_engine.preview_size = resized_size;

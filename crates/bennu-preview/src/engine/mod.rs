@@ -103,6 +103,8 @@ pub struct PreviewEngine {
     pub image_viewports: ImageViewports,
     pub preview_window_initial_controls_generation: u64,
     pub preview_window: Option<Id>,
+    /// 预览窗当前是否处于最大化状态（最大化时切换文件不覆写 `preview_size` 也不发 resize）。
+    pub preview_window_maximized: bool,
     /// 更新已打开的预览窗时是否抢占系统焦点（新开窗总是聚焦；在主窗口用键盘切换文件同步
     /// 预览内容时置 `false`，避免把键盘焦点从主窗口抢走）。
     pub focus_window_on_present: bool,
@@ -205,6 +207,7 @@ impl PreviewEngine {
             image_viewports: ImageViewports::default(),
             preview_window_initial_controls_generation: 0,
             preview_window: None,
+            preview_window_maximized: false,
             focus_window_on_present: true,
             preview_window_move_guard: windows::PreviewWindowMoveGuard::default(),
             owner_window: None,

@@ -1476,15 +1476,43 @@ fn run_action<'a, P, C>(
             }
             window::Action::Resize(id, size) => {
                 if let Some(window) = window_manager.get_mut(id) {
-                    let _ = window.raw.request_inner_size(
-                        winit::dpi::LogicalSize {
-                            width: size.width,
-                            height: size.height,
+                    let requested = winit::dpi::LogicalSize {
+                        width: size.width,
+                        height: size.height,
+                    }
+                    .to_physical::<f32>(f64::from(
+                        window.state.scale_factor(),
+                    ));
+                    // Bennu 补丁：Wayland 下 `winit::Window::request_inner_size` 会同步生效并
+                    // 返回 `Some(new_size)`，且不再补发 `WindowEvent::Resized`。若丢弃返回值，
+                    // viewport、UI 布局（含右上窗口按钮命中区）与 wgpu swapchain 会停留在旧尺寸，
+                    // 导致画面被合成器拉伸且窗口控制按钮无法点击。
+                    if let Some(new_size) =
+                        window.raw.request_inner_size(requested)
+                    {
+                        let current = window.state.physical_size();
+                        if new_size.width > 0
+                            && new_size.height > 0
+                            && (new_size.width != current.width
+                                || new_size.height != current.height)
+                        {
+                            let resized =
+                                winit::event::WindowEvent::Resized(new_size);
+                            window.state.update(
+                                program,
+                                &window.raw,
+                                &resized,
+                            );
+                            if let Some(event) = conversion::window_event(
+                                resized,
+                                window.state.scale_factor(),
+                                window.state.modifiers(),
+                            ) {
+                                events.push((id, event));
+                            }
+                            window.raw.request_redraw();
                         }
-                        .to_physical::<f32>(f64::from(
-                            window.state.scale_factor(),
-                        )),
-                    );
+                    }
                 }
             }
             window::Action::SetMinSize(id, size) => {

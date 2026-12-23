@@ -322,23 +322,39 @@ impl PreviewEngine {
         size: PreviewSize,
     ) -> (Id, Task<PreviewMessage>) {
         self.preview_window_profile = profile;
-        self.preview_size = self.preview_window_content_size(profile, size);
-        self.pending_preview_resize = Some(self.preview_size);
+        let previous_size = self.preview_size;
+        let target_size = self.preview_window_content_size(profile, size);
+        let is_fullscreen =
+            self.video_fullscreen == Some(super::video_fullscreen::VideoFullscreen::PreviewWindow);
+        let keep_existing_bounds =
+            self.preview_window.is_some() && (self.preview_window_maximized || is_fullscreen);
+
+        if !keep_existing_bounds {
+            self.preview_size = target_size;
+        }
 
         let (window, place, emit_presented) = match self.preview_window {
             Some(window) => {
                 let min_size = preview_min_size(profile);
-                let resize = window::set_min_size(
+                let set_min = window::set_min_size(
                     window,
                     Some(preview_window_size_for_content(PreviewSize {
                         width: min_size.width,
                         height: min_size.height,
                     })),
-                )
-                .chain(window::resize(
-                    window,
-                    preview_window_size_for_content(self.preview_size),
-                ));
+                );
+                let resize = if keep_existing_bounds
+                    || preview_size_matches(previous_size, target_size)
+                {
+                    self.pending_preview_resize = None;
+                    set_min
+                } else {
+                    self.pending_preview_resize = Some(self.preview_size);
+                    set_min.chain(window::resize(
+                        window,
+                        preview_window_size_for_content(self.preview_size),
+                    ))
+                };
                 if self.focus_window_on_present {
                     (window, Task::batch([resize, window::gain_focus(window)]), true)
                 } else {
@@ -346,6 +362,7 @@ impl PreviewEngine {
                 }
             }
             None => {
+                self.pending_preview_resize = Some(self.preview_size);
                 self.preview_window_pointer_y = None;
                 let (window, command) = self.open_preview_window(profile, self.preview_size);
                 self.preview_window = Some(window);
@@ -388,6 +405,11 @@ impl PreviewEngine {
         let Some(window) = self.preview_window else {
             return Task::none();
         };
+        if self.preview_window_maximized
+            || self.video_fullscreen == Some(super::video_fullscreen::VideoFullscreen::PreviewWindow)
+        {
+            return Task::none();
+        }
         let fitted =
             self.preview_window_content_size(self.preview_window_profile, self.preview_size);
         if preview_size_matches(fitted, self.preview_size) {
@@ -495,6 +517,7 @@ impl PreviewEngine {
     /// 窗口自己的状态复位（固定、信息层、窗口全屏、底部控件），取走窗口；内容归调用方处理。
     pub(super) fn dismiss_preview_window(&mut self) -> (Option<Id>, Task<PreviewMessage>) {
         self.preview_window_pinned = false;
+        self.preview_window_maximized = false;
         self.focus_window_on_present = true;
         self.image_info_visible = false;
         if self.video_fullscreen == Some(super::video_fullscreen::VideoFullscreen::PreviewWindow) {
@@ -866,5 +889,39 @@ mod tests {
             preview,
             t0 + PREVIEW_WINDOW_MOVE_UNFOCUS_GRACE + Duration::from_millis(1),
         ));
+    }
+
+    #[test]
+    fn switching_preview_respects_maximized_bounds_and_avoids_stale_pending_resize() {
+        use super::super::test_support::test_engine;
+        use super::super::PreviewLoadSurface;
+
+        let mut engine = test_engine(PreviewLoadSurface::StandaloneWindow);
+        let _ = engine.ensure_preview_window(PreviewWindowProfile::Regular);
+        engine.pending_preview_resize = None;
+
+        // 切换到同尺寸 Regular（如 GLB -> TXT）：不应留下永远不会到达的 pending_preview_resize
+        let _ = engine.ensure_preview_window(PreviewWindowProfile::Regular);
+        assert!(engine.pending_preview_resize.is_none());
+
+        // 从 Regular（720×900）切换到 16:9 视频：应更新目标尺寸并登记 pending_preview_resize
+        let _ = engine.fit_preview_window_to_video_frame(1920, 1080);
+        assert_eq!(engine.preview_window_profile, PreviewWindowProfile::Video);
+        assert!(engine.pending_preview_resize.is_some());
+        assert!((engine.preview_size.width - 1080.0).abs() < 1.0);
+        assert!((engine.preview_size.height - 607.5).abs() < 1.0);
+
+        // 最大化状态下再切换文件：不得覆写最大化尺寸或发起 resize 争夺
+        let maximized_size = PreviewSize {
+            width: 1920.0,
+            height: 1032.0,
+        };
+        engine.preview_size = maximized_size;
+        engine.preview_window_maximized = true;
+        engine.pending_preview_resize = None;
+
+        let _ = engine.ensure_preview_window(PreviewWindowProfile::Regular);
+        assert_eq!(engine.preview_size, maximized_size);
+        assert!(engine.pending_preview_resize.is_none());
     }
 }

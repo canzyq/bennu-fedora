@@ -96,7 +96,7 @@ fn parses_and_renders_glb_binary_container() {
     assert_eq!(scene.stats.vertices, 3);
     assert_eq!(scene.stats.triangles, 1);
     assert_eq!(scene.stats.materials, 1);
-    assert!((scene.colors[0][0] - 0.9).abs() < 1e-4);
+    assert!((scene.vertices[0].color[0] - 0.9).abs() < 1e-4);
 
     // 验证 4 种渲染模式均能正常输出图像
     let mut camera = Model3dCamera::default();
@@ -153,7 +153,7 @@ f -4 -3 -2 -1
     // 1 个四边形拆成 2 个三角形
     assert_eq!(scene.stats.triangles, 2);
     assert_eq!(scene.stats.materials, 1);
-    assert!((scene.colors[0][0] - 0.8).abs() < 1e-4);
+    assert!((scene.vertices[0].color[0] - 0.8).abs() < 1e-4);
 }
 
 #[test]
@@ -237,7 +237,7 @@ Connections:  {
     let sa = parse_model3d(Path::new("a.fbx"), Model3dFormat::Fbx, ascii_fbx.as_bytes()).unwrap();
     assert_eq!(sa.stats.triangles, 2);
     assert_eq!(sa.stats.materials, 1);
-    assert!((sa.colors[0][2] - 0.9).abs() < 1e-4);
+    assert!((sa.vertices[0].color[2] - 0.9).abs() < 1e-4);
 
     // 2) Binary FBX v7.4（含 zlib 压缩顶点数组）
     let fbx_bin = build_minimal_binary_fbx();
@@ -332,7 +332,20 @@ fn model3d_loading_shows_spinner_immediately_without_500ms_blank_delay() {
 }
 
 #[test]
-fn high_poly_models_decimate_gracefully_without_error() {
+fn model3d_wgsl_shader_parses_and_validates() {
+    let source = include_str!("model3d.wgsl");
+    let module = naga::front::wgsl::parse_str(source)
+        .unwrap_or_else(|error| panic!("{}", error.emit_to_string(source)));
+    naga::valid::Validator::new(
+        naga::valid::ValidationFlags::all(),
+        naga::valid::Capabilities::empty(),
+    )
+    .validate(&module)
+    .unwrap_or_else(|error| panic!("{error:?}"));
+}
+
+#[test]
+fn high_poly_models_preserve_all_triangles_without_striping() {
     let mut builder = SceneBuilder::new(Model3dFormat::Glb);
     for i in 0..1000 {
         let f = i as f32 * 0.01;
@@ -345,7 +358,7 @@ fn high_poly_models_decimate_gracefully_without_error() {
             )
             .unwrap();
     }
-    // 推送超过 MAX_STORED_TRIANGLES 的 900,000 个三角面，验证自动抽稀不报错且统计保留真实面数
+    // 推送 900,000 个三角面，GPU 路径必须 100% 完整保留，不再做 step_by 抽条导致外壳间隔镂空
     for i in 0..900_000u32 {
         let a = i % 998;
         let b = a + 1;
@@ -354,8 +367,14 @@ fn high_poly_models_decimate_gracefully_without_error() {
     }
     let scene = builder.finish().unwrap();
     assert_eq!(scene.stats.triangles, 900_000);
-    assert!(scene.triangles.len() <= 800_000);
-    assert!(scene.triangles.len() >= 400_000);
+    assert_eq!(scene.indices.len(), 900_000 * 3);
+    // 验证软件兜底体素聚类路径同样可以安全渲染高模不崩溃
+    let _handle = render_scene(
+        &scene,
+        &Model3dCamera::default(),
+        RenderQuality::Interactive,
+        RenderTheme::Dark,
+    );
 }
 
 fn build_minimal_binary_fbx() -> Vec<u8> {

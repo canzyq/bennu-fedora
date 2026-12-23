@@ -11,7 +11,7 @@ use serde::Deserialize;
 
 use super::{
     read_sibling_asset, Model3dFormat, Model3dScene, ModelTexture, SceneBuilder,
-    DEFAULT_BASE_COLOR, NO_TEXTURE,
+    DEFAULT_BASE_COLOR, DEFAULT_METALLIC, DEFAULT_ROUGHNESS, NO_TEXTURE,
 };
 
 const GLB_MAGIC: u32 = 0x4654_6C67; // "glTF"
@@ -124,6 +124,12 @@ struct GltfPbr {
     base_color_factor: Option<[f32; 4]>,
     #[serde(default, rename = "baseColorTexture")]
     base_color_texture: Option<GltfTextureInfo>,
+    #[serde(default, rename = "metallicRoughnessTexture")]
+    metallic_roughness_texture: Option<GltfTextureInfo>,
+    #[serde(default, rename = "metallicFactor")]
+    metallic_factor: Option<f32>,
+    #[serde(default, rename = "roughnessFactor")]
+    roughness_factor: Option<f32>,
 }
 
 #[derive(Deserialize, Default)]
@@ -272,20 +278,13 @@ fn build_gltf_scene(
     let mut builder = SceneBuilder::new(format);
     builder.materials = root.materials.len();
 
-    // 2. 预解材质颜色和贴图
+    // 2. 预解材质基色、金属度/粗糙度与贴图
     let mut material_colors: Vec<[f32; 3]> = Vec::with_capacity(root.materials.len());
+    let mut material_pbr: Vec<[f32; 2]> = Vec::with_capacity(root.materials.len());
     let mut material_textures: Vec<u16> = Vec::with_capacity(root.materials.len());
     let mut decoded_images: HashMap<usize, u16> = HashMap::new();
 
     for mat in &root.materials {
-        let base_color = mat
-            .pbr
-            .as_ref()
-            .and_then(|p| p.base_color_factor)
-            .map(|c| [c[0], c[1], c[2]])
-            .unwrap_or(DEFAULT_BASE_COLOR);
-        material_colors.push(base_color);
-
         let mut tex_id = NO_TEXTURE;
         if let Some(tex_info) = mat.pbr.as_ref().and_then(|p| p.base_color_texture.as_ref()) {
             if let Some(img_idx) = root.textures.get(tex_info.index).and_then(|t| t.source) {
@@ -300,6 +299,59 @@ fn build_gltf_scene(
             }
         }
         material_textures.push(tex_id);
+
+        // 带 baseColorTexture 时，glTF 规范要求未指定的 baseColorFactor 默认为 [1, 1, 1]（不能压暗贴图）
+        let default_col = if tex_id != NO_TEXTURE {
+            [1.0, 1.0, 1.0]
+        } else {
+            DEFAULT_BASE_COLOR
+        };
+        let base_color = mat
+            .pbr
+            .as_ref()
+            .and_then(|p| p.base_color_factor)
+            .map(|c| [c[0], c[1], c[2]])
+            .unwrap_or(default_col);
+        material_colors.push(base_color);
+
+        let mut metallic = mat
+            .pbr
+            .as_ref()
+            .and_then(|p| p.metallic_factor)
+            .unwrap_or(DEFAULT_METALLIC);
+        let mut roughness = mat
+            .pbr
+            .as_ref()
+            .and_then(|p| p.roughness_factor)
+            .unwrap_or(DEFAULT_ROUGHNESS);
+
+        // 若材质带 metallicRoughnessTexture（B=金属度, G=粗糙度），采样其均值调制因子，
+        // 避免 Blender/Meshy 等导出器默认 metallicFactor=1.0 时把非金属模型误渲染成全镜面金属
+        if let Some(mr_info) = mat
+            .pbr
+            .as_ref()
+            .and_then(|p| p.metallic_roughness_texture.as_ref())
+        {
+            if let Some(img_idx) = root.textures.get(mr_info.index).and_then(|t| t.source) {
+                if let Some(img_bytes) = load_gltf_image(path, root, &buffers, img_idx) {
+                    if let Some((avg_m, avg_r)) = estimate_mr_texture_factors(&img_bytes) {
+                        let m_fac = mat
+                            .pbr
+                            .as_ref()
+                            .and_then(|p| p.metallic_factor)
+                            .unwrap_or(1.0);
+                        let r_fac = mat
+                            .pbr
+                            .as_ref()
+                            .and_then(|p| p.roughness_factor)
+                            .unwrap_or(1.0);
+                        metallic = (m_fac * avg_m).clamp(0.0, 1.0);
+                        roughness = (r_fac * avg_r).clamp(0.06, 1.0);
+                    }
+                }
+            }
+        }
+        material_pbr.push([metallic, roughness]);
     }
 
     // 3. 按场景节点层级遍历（若未定义 scene/nodes 则回退直接遍历所有 meshes）
@@ -318,6 +370,7 @@ fn build_gltf_scene(
             root,
             &buffers,
             &material_colors,
+            &material_pbr,
             &material_textures,
             root_node,
             Mat4::IDENTITY,
@@ -333,6 +386,7 @@ fn build_gltf_scene(
                 root,
                 &buffers,
                 &material_colors,
+                &material_pbr,
                 &material_textures,
                 mesh_idx,
                 Mat4::IDENTITY,
@@ -362,6 +416,7 @@ fn visit_node(
     root: &GltfRoot,
     buffers: &[Vec<u8>],
     material_colors: &[[f32; 3]],
+    material_pbr: &[[f32; 2]],
     material_textures: &[u16],
     node_idx: usize,
     parent_xform: Mat4,
@@ -381,6 +436,7 @@ fn visit_node(
             root,
             buffers,
             material_colors,
+            material_pbr,
             material_textures,
             mesh_idx,
             world,
@@ -393,6 +449,7 @@ fn visit_node(
             root,
             buffers,
             material_colors,
+            material_pbr,
             material_textures,
             child,
             world,
@@ -404,10 +461,12 @@ fn visit_node(
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn append_mesh(
     root: &GltfRoot,
     buffers: &[Vec<u8>],
     material_colors: &[[f32; 3]],
+    material_pbr: &[[f32; 2]],
     material_textures: &[u16],
     mesh_idx: usize,
     world: Mat4,
@@ -455,6 +514,10 @@ fn append_mesh(
             .material
             .and_then(|m| material_colors.get(m).copied())
             .unwrap_or(DEFAULT_BASE_COLOR);
+        let [metallic, roughness] = prim
+            .material
+            .and_then(|m| material_pbr.get(m).copied())
+            .unwrap_or([DEFAULT_METALLIC, DEFAULT_ROUGHNESS]);
         let tex_id = prim
             .material
             .and_then(|m| material_textures.get(m).copied())
@@ -473,7 +536,7 @@ fn append_mesh(
                 .map(|vc| [vc[0] * mat_color[0], vc[1] * mat_color[1], vc[2] * mat_color[2]])
                 .unwrap_or(mat_color);
             let uv = uvs.as_ref().and_then(|u| u.get(i).copied()).unwrap_or([0.0, 0.0]);
-            builder.push_vertex(wp, wn, col, uv)?;
+            builder.push_vertex_pbr(wp, wn, col, uv, metallic, roughness)?;
         }
 
         // mode 0 = POINTS（点云，不构建三角形）
@@ -531,6 +594,22 @@ fn append_mesh(
         }
     }
     Ok(())
+}
+
+fn estimate_mr_texture_factors(bytes: &[u8]) -> Option<(f32, f32)> {
+    let decoded = ::image::load_from_memory(bytes).ok()?;
+    let small = decoded.resize(32, 32, ::image::imageops::FilterType::Triangle).to_rgb8();
+    let count = (small.width() * small.height()) as f64;
+    if count <= 0.0 {
+        return None;
+    }
+    let mut sum_g = 0.0_f64;
+    let mut sum_b = 0.0_f64;
+    for px in small.pixels() {
+        sum_g += px[1] as f64 / 255.0;
+        sum_b += px[2] as f64 / 255.0;
+    }
+    Some(((sum_b / count) as f32, (sum_g / count) as f32))
 }
 
 fn load_gltf_image(

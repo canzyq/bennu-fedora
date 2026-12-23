@@ -26,40 +26,40 @@ impl super::PreviewEngine {
                     model.camera.drag_last = Some(point);
                     if dx.abs() > 0.01 || dy.abs() > 0.01 {
                         model.camera.orbit_by(dx, dy);
-                        model.rerender(RenderQuality::Interactive);
+                        model.invalidate_frame(RenderQuality::Interactive);
                     }
                 }
             }
             Model3dPreviewMessage::PointerReleased => {
                 if model.camera.drag_last.take().is_some() {
-                    model.rerender(RenderQuality::Idle);
+                    model.invalidate_frame(RenderQuality::Idle);
                 }
             }
             Model3dPreviewMessage::Scrolled(factor) => {
                 model.camera.zoom_by(factor);
-                model.rerender(RenderQuality::Idle);
+                model.invalidate_frame(RenderQuality::Idle);
             }
             Model3dPreviewMessage::ZoomIn => {
                 model.camera.zoom_by(0.82);
-                model.rerender(RenderQuality::Idle);
+                model.invalidate_frame(RenderQuality::Idle);
             }
             Model3dPreviewMessage::ZoomOut => {
                 model.camera.zoom_by(1.22);
-                model.rerender(RenderQuality::Idle);
+                model.invalidate_frame(RenderQuality::Idle);
             }
             Model3dPreviewMessage::ResetCamera => {
                 model.camera.reset();
-                model.rerender(RenderQuality::Idle);
+                model.invalidate_frame(RenderQuality::Idle);
             }
             Model3dPreviewMessage::RenderModeSelected(mode) => {
                 if model.camera.render_mode != mode {
                     model.camera.render_mode = mode;
-                    model.rerender(RenderQuality::Idle);
+                    model.invalidate_frame(RenderQuality::Idle);
                 }
             }
             Model3dPreviewMessage::GridToggled => {
                 model.camera.show_grid = !model.camera.show_grid;
-                model.rerender(RenderQuality::Idle);
+                model.invalidate_frame(RenderQuality::Idle);
             }
         }
 

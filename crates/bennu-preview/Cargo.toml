@@ -32,10 +32,11 @@ iced = { version = "0.14", default-features = false, features = [
 # 抖动噪声）；tokio=spawn_blocking 音频/动图解码线程池。
 rodio = { version = "0.22.2", default-features = false, features = ["playback"] }
 # 3D 模型预览（GLB/glTF/OBJ/FBX/PLY）：glam=矩阵与向量运算，flate2=二进制 FBX zlib 解压，
-# base64=glTF 内嵌 data URI 解码；三者均已在 Cargo.lock 中。
+# base64=glTF 内嵌 data URI 解码，bytemuck=GPU 顶点/Uniform 缓冲零拷贝上传；均已在 Cargo.lock 中。
 glam = "0.25"
 flate2 = "1.1"
 base64 = "0.22"
+bytemuck = { version = "1.25", features = ["derive"] }
 # 视频画面部件要分辨当前是显卡还是软件渲染（fallback::Renderer 的两个分支）；
 # iced 不公开这个枚举，直接依赖它（iced 本来就依赖同一版本，二进制不增加）。
 iced_renderer = "0.14"

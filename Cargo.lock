@@ -647,6 +647,7 @@ dependencies = [
  "bennu-subprocess",
  "bennu-theme",
  "blake3",
+ "bytemuck",
  "chrono",
  "csv",
  "dirs",

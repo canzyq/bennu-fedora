@@ -6,9 +6,10 @@ use bennu_theme::controls::{icon_button, normal_button, toggle_button_style};
 use bennu_theme::icons::{themed_icon, IconSymbol, IconTone};
 use bennu_theme::styles::muted_text_color;
 use bennu_theme::typography::CAPTION_SIZE;
-use iced::widget::{column, container, image, row, Space};
-use iced::{mouse, Alignment, ContentFit, Element, Length};
+use iced::widget::{column, container, row, Space};
+use iced::{mouse, Alignment, Element, Length};
 
+use crate::model3d_preview::gpu_surface::model3d_surface;
 use crate::model3d_preview::{
     Model3dPreview, Model3dPreviewMessage, Model3dRenderMode, Model3dStats,
 };
@@ -63,15 +64,9 @@ fn interactive_viewport<Message>(model: &Model3dPreview) -> Element<'static, Mes
 where
     Message: 'static + Clone + From<PreviewMessage>,
 {
-    let canvas = container(
-        image(model.frame.clone())
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .content_fit(ContentFit::Contain),
-    )
-    .width(Length::Fill)
-    .height(Length::Fill)
-    .center(Length::Fill);
+    let canvas = container(model3d_surface(model))
+        .width(Length::Fill)
+        .height(Length::Fill);
 
     let dragging = model.camera.drag_last.is_some();
     let mut area = pointer_area(canvas)

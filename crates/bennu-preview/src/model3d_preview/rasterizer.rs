@@ -1,4 +1,7 @@
-//! 软件 3D 光栅化渲染器（Z-Buffer + 三点工作室光照 + 贴图采样 + 线框 / 法线 / 点云 / 地面网格）。
+//! tiny-skia 软件渲染器兜底光栅化（无硬件 GPU 时使用）。
+//! 不做按步长抽条破坏外壳；对超大网格使用空间体素聚类简化，确保表面连续无条纹。
+
+use std::collections::HashMap;
 
 use glam::{Mat4, Vec3, Vec4};
 use iced::widget::image;
@@ -7,9 +10,7 @@ use super::{Model3dCamera, Model3dRenderMode, Model3dScene, NO_TEXTURE};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RenderQuality {
-    /// 拖动旋转时降分辨率与抽样，保持跟手帧率。
     Interactive,
-    /// 静止或首次加载时输出清晰画面。
     Idle,
 }
 
@@ -30,10 +31,9 @@ impl Framebuffer {
     fn new(width: usize, height: usize, theme: RenderTheme) -> Self {
         let len = width * height;
         let mut rgba = vec![0u8; len * 4];
-        // 工作室柔和渐变背景
         let (top, bottom) = match theme {
-            RenderTheme::Dark => ([32.0f32, 36.0, 44.0], [20.0f32, 23.0, 29.0]),
-            RenderTheme::Light => ([242.0f32, 245.0, 250.0], [220.0f32, 226.0, 236.0]),
+            RenderTheme::Dark => ([34.0f32, 39.0, 48.0], [18.0f32, 21.0, 27.0]),
+            RenderTheme::Light => ([242.0f32, 245.0, 250.0], [218.0f32, 224.0, 234.0]),
         };
         let inv_h = 1.0 / (height.max(1) as f32);
         for y in 0..height {
@@ -84,7 +84,7 @@ impl Framebuffer {
     }
 }
 
-/// 将 3D 场景按当前相机渲染为 `iced::widget::image::Handle`。
+/// 将 3D 场景按当前相机软件光栅化为 `iced::widget::image::Handle`（用于 tiny-skia 兜底与单元测试）。
 pub fn render_scene(
     scene: &Model3dScene,
     camera: &Model3dCamera,
@@ -106,25 +106,150 @@ pub fn render_scene(
     );
     let target = Vec3::new(camera.pan.x, camera.pan.y, 0.0);
     let view = Mat4::look_at_rh(eye, target, Vec3::Y);
-    let proj = Mat4::perspective_rh(42.0_f32.to_radians(), aspect, 0.05, 60.0);
+    let proj = Mat4::perspective_rh(40.0_f32.to_radians(), aspect, 0.05, 60.0);
     let vp = proj * view;
 
-    // 地面参考网格与 XYZ 坐标轴
     if camera.show_grid {
         draw_ground_grid(&mut fb, &vp, scene.min_y, theme);
     }
 
     if scene.stats.is_point_cloud {
-        render_point_cloud(&mut fb, scene, &vp, eye, quality);
+        render_point_cloud(&mut fb, scene, &vp, quality);
         return image::Handle::from_rgba(width as u32, height as u32, fb.rgba);
     }
 
-    let tri_list: &[u32] = match quality {
-        RenderQuality::Interactive => &scene.interactive_triangles,
-        RenderQuality::Idle => &scene.idle_triangles,
-    };
+    // 超大高模在软件模式下使用水密体素顶点聚类简化，保证表面完整绝不出现条纹
+    if scene.stats.triangles > 300_000 {
+        let grid_res = if quality == RenderQuality::Interactive {
+            96.0
+        } else {
+            180.0
+        };
+        let (c_verts, c_tris) = voxel_cluster_mesh(scene, grid_res);
+        rasterize_raw_mesh(
+            &mut fb,
+            &c_verts,
+            &c_tris,
+            &[],
+            camera,
+            theme,
+            &vp,
+            eye,
+            target,
+        );
+        return image::Handle::from_rgba(width as u32, height as u32, fb.rgba);
+    }
 
-    // 相机空间固定三点布光（随视角柔和转动，任何角度都有立体感）
+    let mut tris = Vec::with_capacity(scene.indices.len() / 3);
+    for batch in &scene.batches {
+        let start = batch.index_offset as usize;
+        let end = start + batch.index_count as usize;
+        for chunk in scene.indices[start..end].chunks_exact(3) {
+            tris.push(([chunk[0], chunk[1], chunk[2]], batch.texture_id));
+        }
+    }
+    rasterize_raw_mesh(
+        &mut fb,
+        &scene.vertices,
+        &tris,
+        &scene.textures,
+        camera,
+        theme,
+        &vp,
+        eye,
+        target,
+    );
+
+    image::Handle::from_rgba(width as u32, height as u32, fb.rgba)
+}
+
+/// 空间体素顶点聚类：把同一体素格内的顶点合并到质心，自动折叠微小三角形，
+/// 保持外壳连续、水密，完全消除按步长抽稀造成的条纹空洞。
+fn voxel_cluster_mesh(
+    scene: &Model3dScene,
+    grid_res: f32,
+) -> (Vec<super::GpuVertex>, Vec<([u32; 3], u16)>) {
+    let mut cell_map: HashMap<(i32, i32, i32), u32> = HashMap::new();
+    let mut accum_pos: Vec<Vec3> = Vec::new();
+    let mut accum_norm: Vec<Vec3> = Vec::new();
+    let mut accum_col: Vec<Vec3> = Vec::new();
+    let mut accum_count: Vec<u32> = Vec::new();
+    let mut vert_remap = vec![0u32; scene.vertices.len()];
+
+    for (i, v) in scene.vertices.iter().enumerate() {
+        let key = (
+            (v.position[0] * grid_res).round() as i32,
+            (v.position[1] * grid_res).round() as i32,
+            (v.position[2] * grid_res).round() as i32,
+        );
+        let id = match cell_map.get(&key) {
+            Some(&existing) => existing,
+            None => {
+                let next = accum_pos.len() as u32;
+                cell_map.insert(key, next);
+                accum_pos.push(Vec3::ZERO);
+                accum_norm.push(Vec3::ZERO);
+                accum_col.push(Vec3::ZERO);
+                accum_count.push(0);
+                next
+            }
+        };
+        let u = id as usize;
+        accum_pos[u] += Vec3::from_array(v.position);
+        accum_norm[u] += Vec3::from_array(v.normal);
+        accum_col[u] += Vec3::from_array(v.color);
+        accum_count[u] += 1;
+        vert_remap[i] = id;
+    }
+
+    let mut out_verts = Vec::with_capacity(accum_pos.len());
+    for i in 0..accum_pos.len() {
+        let inv = 1.0 / (accum_count[i].max(1) as f32);
+        let p = accum_pos[i] * inv;
+        let n = accum_norm[i].normalize_or_zero();
+        let c = accum_col[i] * inv;
+        out_verts.push(super::GpuVertex {
+            position: p.to_array(),
+            normal: if n.length_squared() > 1e-6 {
+                n.to_array()
+            } else {
+                [0.0, 1.0, 0.0]
+            },
+            color: c.to_array(),
+            uv: [0.0, 0.0],
+            mat_params: [super::DEFAULT_METALLIC, super::DEFAULT_ROUGHNESS],
+        });
+    }
+
+    let mut out_tris = Vec::new();
+    for chunk in scene.indices.chunks_exact(3) {
+        let a = vert_remap[chunk[0] as usize];
+        let b = vert_remap[chunk[1] as usize];
+        let c = vert_remap[chunk[2] as usize];
+        if a != b && b != c && a != c {
+            out_tris.push(([a, b, c], NO_TEXTURE));
+        }
+    }
+    (out_verts, out_tris)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn rasterize_raw_mesh(
+    fb: &mut Framebuffer,
+    vertices: &[super::GpuVertex],
+    tris: &[([u32; 3], u16)],
+    textures: &[super::ModelTexture],
+    camera: &Model3dCamera,
+    theme: RenderTheme,
+    vp: &Mat4,
+    eye: Vec3,
+    target: Vec3,
+) {
+    let width = fb.width;
+    let height = fb.height;
+    let w_f = width as f32;
+    let h_f = height as f32;
+
     let cam_forward = (target - eye).normalize_or_zero();
     let cam_right = cam_forward.cross(Vec3::Y).normalize_or_zero();
     let cam_up = cam_right.cross(cam_forward).normalize_or_zero();
@@ -132,44 +257,35 @@ pub fn render_scene(
     let fill_dir = (-cam_right * 0.75 + cam_up * 0.25 - cam_forward * 0.40).normalize();
     let rim_dir = (cam_up * 0.50 + cam_forward * 0.85).normalize();
 
-    let w_f = width as f32;
-    let h_f = height as f32;
-
     let wire_color = match theme {
         RenderTheme::Dark => (185u8, 212u8, 255u8),
         RenderTheme::Light => (42u8, 66u8, 108u8),
     };
     let overlay_wire_color = (22u8, 28u8, 38u8);
 
-    // 预投影本帧用到的所有顶点（对中等模型极大减少重复矩阵乘法）
-    let n_verts = scene.positions.len();
-    let mut projected = vec![Vec4::ZERO; n_verts];
-    let mut valid_vert = vec![false; n_verts];
-    for i in 0..n_verts {
-        let p = scene.positions[i];
-        let clip = vp * Vec4::new(p.x, p.y, p.z, 1.0);
+    let mut projected = vec![Vec4::ZERO; vertices.len()];
+    let mut valid_vert = vec![false; vertices.len()];
+    for (i, v) in vertices.iter().enumerate() {
+        let clip = *vp * Vec4::new(v.position[0], v.position[1], v.position[2], 1.0);
         if clip.w > 0.05 {
             let inv_w = 1.0 / clip.w;
             let sx = (clip.x * inv_w * 0.5 + 0.5) * w_f;
             let sy = (0.5 - clip.y * inv_w * 0.5) * h_f;
             let sz = clip.z * inv_w;
             projected[i] = Vec4::new(sx, sy, sz, inv_w);
-            valid_vert[i] = sz >= -1.0 && sz <= 1.0;
+            valid_vert[i] = (-1.0..=1.0).contains(&sz);
         }
     }
 
-    for &tri_idx in tri_list {
-        let [ia, ib, ic] = scene.triangles[tri_idx as usize];
+    for &([ia, ib, ic], tex_id) in tris {
         let (ia, ib, ic) = (ia as usize, ib as usize, ic as usize);
         if !(valid_vert[ia] && valid_vert[ib] && valid_vert[ic]) {
             continue;
         }
-
         let sa = projected[ia];
         let sb = projected[ib];
         let sc = projected[ic];
 
-        // 视锥裁剪（屏幕外直接跳过）
         let min_x = sa.x.min(sb.x).min(sc.x);
         let max_x = sa.x.max(sb.x).max(sc.x);
         let min_y = sa.y.min(sb.y).min(sc.y);
@@ -179,9 +295,9 @@ pub fn render_scene(
         }
 
         if camera.render_mode == Model3dRenderMode::Wireframe {
-            draw_line_depth(&mut fb, sa, sb, wire_color, 1.0);
-            draw_line_depth(&mut fb, sb, sc, wire_color, 1.0);
-            draw_line_depth(&mut fb, sc, sa, wire_color, 1.0);
+            draw_line_depth(fb, sa, sb, wire_color, 1.0);
+            draw_line_depth(fb, sb, sc, wire_color, 1.0);
+            draw_line_depth(fb, sc, sa, wire_color, 1.0);
             continue;
         }
 
@@ -199,32 +315,31 @@ pub fn render_scene(
             continue;
         }
 
-        // 双面法线（朝向观察者翻转，确保单面薄壳模型从两面看都明亮完整）
-        let view_dir = (eye - scene.positions[ia]).normalize_or_zero();
-        let face_n = (scene.positions[ib] - scene.positions[ia])
-            .cross(scene.positions[ic] - scene.positions[ia]);
+        let va = &vertices[ia];
+        let vb = &vertices[ib];
+        let vc = &vertices[ic];
+        let pa = Vec3::from_array(va.position);
+        let pb = Vec3::from_array(vb.position);
+        let pc = Vec3::from_array(vc.position);
+
+        let view_dir = (eye - pa).normalize_or_zero();
+        let face_n = (pb - pa).cross(pc - pa);
         let flip = if face_n.dot(view_dir) < 0.0 { -1.0 } else { 1.0 };
 
-        let na = scene.normals[ia] * flip;
-        let nb = scene.normals[ib] * flip;
-        let nc = scene.normals[ic] * flip;
+        let na = Vec3::from_array(va.normal) * flip;
+        let nb = Vec3::from_array(vb.normal) * flip;
+        let nc = Vec3::from_array(vc.normal) * flip;
 
-        let tex_id = scene.tri_textures[tri_idx as usize];
         let tex = if camera.render_mode != Model3dRenderMode::Normals && tex_id != NO_TEXTURE {
-            scene.textures.get(tex_id as usize)
+            textures.get(tex_id as usize)
         } else {
             None
         };
 
         let (ca, cb, cc) = match camera.render_mode {
-            Model3dRenderMode::Normals => (
-                normal_to_rgb(na),
-                normal_to_rgb(nb),
-                normal_to_rgb(nc),
-            ),
+            Model3dRenderMode::Normals => (normal_to_rgb(na), normal_to_rgb(nb), normal_to_rgb(nc)),
             Model3dRenderMode::Shaded | Model3dRenderMode::ShadedWireframe => {
                 if tex.is_some() {
-                    // 贴图三角形先算纯光照强度，逐像素再乘贴图颜色
                     (
                         shade_vertex([1.0, 1.0, 1.0], na, view_dir, key_dir, fill_dir, rim_dir),
                         shade_vertex([1.0, 1.0, 1.0], nb, view_dir, key_dir, fill_dir, rim_dir),
@@ -232,18 +347,14 @@ pub fn render_scene(
                     )
                 } else {
                     (
-                        shade_vertex(scene.colors[ia], na, view_dir, key_dir, fill_dir, rim_dir),
-                        shade_vertex(scene.colors[ib], nb, view_dir, key_dir, fill_dir, rim_dir),
-                        shade_vertex(scene.colors[ic], nc, view_dir, key_dir, fill_dir, rim_dir),
+                        shade_vertex(va.color, na, view_dir, key_dir, fill_dir, rim_dir),
+                        shade_vertex(vb.color, nb, view_dir, key_dir, fill_dir, rim_dir),
+                        shade_vertex(vc.color, nc, view_dir, key_dir, fill_dir, rim_dir),
                     )
                 }
             }
             Model3dRenderMode::Wireframe => unreachable!(),
         };
-
-        let uva = scene.uvs[ia];
-        let uvb = scene.uvs[ib];
-        let uvc = scene.uvs[ic];
 
         for y in y0..=y1 {
             let py = y as f32 + 0.5;
@@ -266,8 +377,8 @@ pub fn render_scene(
                 let mut b = w0 * ca[2] + w1 * cb[2] + w2 * cc[2];
 
                 if let Some(texture) = tex {
-                    let u = w0 * uva[0] + w1 * uvb[0] + w2 * uvc[0];
-                    let v = w0 * uva[1] + w1 * uvb[1] + w2 * uvc[1];
+                    let u = w0 * va.uv[0] + w1 * vb.uv[0] + w2 * vc.uv[0];
+                    let v = w0 * va.uv[1] + w1 * vb.uv[1] + w2 * vc.uv[1];
                     let sample = texture.sample(u, v);
                     r *= sample[0];
                     g *= sample[1];
@@ -284,55 +395,48 @@ pub fn render_scene(
         }
 
         if camera.render_mode == Model3dRenderMode::ShadedWireframe {
-            // 轻微深度偏移避免线框与表面 Z-fighting
             let bias = 0.0008;
             let sa_w = Vec4::new(sa.x, sa.y, sa.z - bias, sa.w);
             let sb_w = Vec4::new(sb.x, sb.y, sb.z - bias, sb.w);
             let sc_w = Vec4::new(sc.x, sc.y, sc.z - bias, sc.w);
-            draw_line_depth(&mut fb, sa_w, sb_w, overlay_wire_color, 0.55);
-            draw_line_depth(&mut fb, sb_w, sc_w, overlay_wire_color, 0.55);
-            draw_line_depth(&mut fb, sc_w, sa_w, overlay_wire_color, 0.55);
+            draw_line_depth(fb, sa_w, sb_w, overlay_wire_color, 0.55);
+            draw_line_depth(fb, sb_w, sc_w, overlay_wire_color, 0.55);
+            draw_line_depth(fb, sc_w, sa_w, overlay_wire_color, 0.55);
         }
     }
-
-    image::Handle::from_rgba(width as u32, height as u32, fb.rgba)
 }
 
 fn render_point_cloud(
     fb: &mut Framebuffer,
     scene: &Model3dScene,
     vp: &Mat4,
-    _eye: Vec3,
     quality: RenderQuality,
 ) {
     let w_f = fb.width as f32;
     let h_f = fb.height as f32;
-    let total = scene.positions.len();
+    let total = scene.vertices.len();
     let budget = match quality {
         RenderQuality::Interactive => 120_000,
         RenderQuality::Idle => 600_000,
     };
     let step = (total / budget).max(1);
-    let splat_radius: isize = if quality == RenderQuality::Idle { 1 } else { 1 };
-
     let mut i = 0;
     while i < total {
-        let p = scene.positions[i];
-        let clip = *vp * Vec4::new(p.x, p.y, p.z, 1.0);
+        let v = &scene.vertices[i];
+        let clip = *vp * Vec4::new(v.position[0], v.position[1], v.position[2], 1.0);
         if clip.w > 0.05 {
             let inv_w = 1.0 / clip.w;
             let sz = clip.z * inv_w;
             if (-1.0..=1.0).contains(&sz) {
                 let sx = ((clip.x * inv_w * 0.5 + 0.5) * w_f) as isize;
                 let sy = ((0.5 - clip.y * inv_w * 0.5) * h_f) as isize;
-                let c = scene.colors[i];
-                let (r, g, b) = (to_u8(c[0]), to_u8(c[1]), to_u8(c[2]));
-                for dy in -splat_radius..=splat_radius {
+                let (r, g, b) = (to_u8(v.color[0]), to_u8(v.color[1]), to_u8(v.color[2]));
+                for dy in -1..=1 {
                     let py = sy + dy;
                     if py < 0 || py >= fb.height as isize {
                         continue;
                     }
-                    for dx in -splat_radius..=splat_radius {
+                    for dx in -1..=1 {
                         let px = sx + dx;
                         if px >= 0 && px < fb.width as isize {
                             fb.put_pixel(px as usize, py as usize, sz, r, g, b);
@@ -354,16 +458,43 @@ fn draw_ground_grid(fb: &mut Framebuffer, vp: &Mat4, floor_y: f32, theme: Render
         RenderTheme::Light => (170u8, 178u8, 192u8),
     };
     for i in -steps..=steps {
-        let t = (i as f32 / steps as f32) * extent;
-        let alpha = if i == 0 { 0.0 } else { 0.38 };
-        if alpha > 0.0 {
-            draw_world_segment(fb, vp, Vec3::new(-extent, y, t), Vec3::new(extent, y, t), grid_rgb, alpha);
-            draw_world_segment(fb, vp, Vec3::new(t, y, -extent), Vec3::new(t, y, extent), grid_rgb, alpha);
+        if i == 0 {
+            continue;
         }
+        let t = (i as f32 / steps as f32) * extent;
+        draw_world_segment(
+            fb,
+            vp,
+            Vec3::new(-extent, y, t),
+            Vec3::new(extent, y, t),
+            grid_rgb,
+            0.38,
+        );
+        draw_world_segment(
+            fb,
+            vp,
+            Vec3::new(t, y, -extent),
+            Vec3::new(t, y, extent),
+            grid_rgb,
+            0.38,
+        );
     }
-    // 中心 X（红）与 Z（蓝）轴线
-    draw_world_segment(fb, vp, Vec3::new(-extent, y, 0.0), Vec3::new(extent, y, 0.0), (210, 82, 82), 0.65);
-    draw_world_segment(fb, vp, Vec3::new(0.0, y, -extent), Vec3::new(0.0, y, extent), (82, 136, 224), 0.65);
+    draw_world_segment(
+        fb,
+        vp,
+        Vec3::new(-extent, y, 0.0),
+        Vec3::new(extent, y, 0.0),
+        (210, 82, 82),
+        0.65,
+    );
+    draw_world_segment(
+        fb,
+        vp,
+        Vec3::new(0.0, y, -extent),
+        Vec3::new(0.0, y, extent),
+        (82, 136, 224),
+        0.65,
+    );
 }
 
 fn draw_world_segment(
@@ -450,27 +581,20 @@ fn shade_vertex(
     fill_dir: Vec3,
     rim_dir: Vec3,
 ) -> [f32; 3] {
-    // 暗色/高金属度 PBR 材质保留最低漫反射底色，避免在深色工作室背景下融进底色
-    let albedo = [
-        base[0].max(0.10),
-        base[1].max(0.10),
-        base[2].max(0.10),
-    ];
+    let albedo = [base[0].max(0.10), base[1].max(0.10), base[2].max(0.10)];
     let hemi = normal.y * 0.5 + 0.5;
     let ambient = 0.25 + 0.16 * hemi;
     let key = normal.dot(key_dir).max(0.0);
     let fill = normal.dot(fill_dir).max(0.0);
     let rim = normal.dot(rim_dir).max(0.0);
-
-    // Blinn-Phong 柔和镜面高光 + 边缘轮廓光
     let half_vec = (key_dir + view_dir).normalize_or_zero();
     let spec = normal.dot(half_vec).max(0.0).powi(20) * 0.28;
     let fresnel = (1.0 - normal.dot(view_dir).abs()).powi(3) * 0.12;
-
-    let r = albedo[0] * (ambient + key * 0.72 + fill * 0.24 + rim * 0.16) + spec + fresnel;
-    let g = albedo[1] * (ambient + key * 0.71 + fill * 0.26 + rim * 0.18) + spec + fresnel;
-    let b = albedo[2] * (ambient + key * 0.69 + fill * 0.30 + rim * 0.20) + spec + fresnel;
-    [r, g, b]
+    [
+        albedo[0] * (ambient + key * 0.72 + fill * 0.24 + rim * 0.16) + spec + fresnel,
+        albedo[1] * (ambient + key * 0.71 + fill * 0.26 + rim * 0.18) + spec + fresnel,
+        albedo[2] * (ambient + key * 0.69 + fill * 0.30 + rim * 0.20) + spec + fresnel,
+    ]
 }
 
 #[inline]

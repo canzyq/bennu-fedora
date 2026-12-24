@@ -1017,8 +1017,8 @@ impl FileBrowser {
         }
         if let Some(runtime) = &self.file_share.runtime {
             subscriptions.push(file_share::file_share_event_subscription(
+                self.file_share.socket_path.clone(),
                 runtime.generation,
-                runtime.events.resubscribe(),
             ));
         }
         if let Some((generation, remaining)) = self.global_error_notification_countdown() {

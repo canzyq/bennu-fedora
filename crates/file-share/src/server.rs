@@ -32,7 +32,7 @@ use crate::webui::{
 const EVENT_CHANNEL_CAPACITY: usize = 256;
 
 /// One HTTP/WebDAV request recorded by the server for live monitoring.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct AccessLogEntry {
     pub timestamp: String,
     pub client_ip: String,

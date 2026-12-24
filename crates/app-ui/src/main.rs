@@ -156,6 +156,9 @@ fn main() -> std::process::ExitCode {
                 Err(_) => std::process::ExitCode::FAILURE,
             };
         }
+        command_line::CommandLineAction::FileShareDaemon => {
+            return app::file_share::run_daemon_process();
+        }
         command_line::CommandLineAction::PrintHelp => {
             print!("{}", command_line::HELP_TEXT);
             return std::process::ExitCode::SUCCESS;

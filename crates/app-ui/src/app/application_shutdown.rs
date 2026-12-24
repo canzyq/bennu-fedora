@@ -306,6 +306,7 @@ impl FileBrowser {
         self.cancel_file_drag_interaction();
         self.preview_engine.clear_preview();
         self.preview_engine.pending_preview_resize = None;
-        self.stop_file_share_server();
+        // 局域网文件共享由独立后台守护进程托管：关闭 Bennu 主界面不停止共享，
+        // 仅在用户主动点击「停止共享」时结束服务。
     }
 }

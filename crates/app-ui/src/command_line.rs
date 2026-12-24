@@ -14,6 +14,7 @@ use crate::model::{
 pub(crate) const HELP_TEXT: &str = "Usage: bennu [OPTIONS] [PATH]...\n\nOpen local directories or reveal local files.\n\nArguments:\n  [PATH]...        Local directories or files to open\n\nOptions:\n      --new-window Open a new window even when Bennu merges launches into an open window\n      --box        Open the super box (in the running window if Bennu is open)\n      --show       Bring the window to the front, starting Bennu if it is not running\n      --hide       Close the window (does nothing if Bennu is not running)\n      --toggle     Close the window if it is in front, otherwise bring it to the front\n  -h, --help       Print help\n  -V, --version    Print version\n";
 pub(crate) const VERSION_TEXT: &str = concat!("bennu ", env!("CARGO_PKG_VERSION"), "\n");
 pub(crate) const RENDERER_PROBE_ARGUMENT: &str = "--renderer-probe";
+pub(crate) const FILE_SHARE_DAEMON_ARGUMENT: &str = "--file-share-daemon";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum CommandLineAction {
@@ -24,6 +25,8 @@ pub(crate) enum CommandLineAction {
     /// `--box`、`--show`、`--hide`、`--toggle`：对开着的 Bennu 说一句话。
     Instance(InstanceCommand),
     RendererProbe,
+    /// 后台局域网文件共享守护模式（关窗/退出主界面后继续提供 HTTP / WebDAV 服务）。
+    FileShareDaemon,
     PrintHelp,
     PrintVersion,
 }
@@ -189,6 +192,7 @@ pub(crate) fn parse_arguments(
     let mut path_arguments = Vec::new();
     let mut activation_service = false;
     let mut renderer_probe = false;
+    let mut file_share_daemon = false;
     let mut new_window = false;
     let mut instance_commands = Vec::new();
     while let Some(argument) = parser
@@ -200,6 +204,7 @@ pub(crate) fn parse_arguments(
             Short('V') | Long("version") => return Ok(CommandLineAction::PrintVersion),
             Long("activation-service") => activation_service = true,
             Long("renderer-probe") => renderer_probe = true,
+            Long("file-share-daemon") => file_share_daemon = true,
             Long("new-window") => new_window = true,
             Long("box") => instance_commands.push(InstanceCommand::OpenSuperBox),
             Long("show") => instance_commands.push(InstanceCommand::Show),
@@ -219,7 +224,15 @@ pub(crate) fn parse_arguments(
             "--activation-service and --renderer-probe cannot be used together".to_owned(),
         ));
     }
-    if new_window && (activation_service || renderer_probe) {
+    let hidden_mode_count = usize::from(activation_service)
+        + usize::from(renderer_probe)
+        + usize::from(file_share_daemon);
+    if hidden_mode_count > 1 {
+        return Err(CommandLineError::Arguments(
+            "--file-share-daemon cannot be combined with other service or probe modes".to_owned(),
+        ));
+    }
+    if new_window && hidden_mode_count > 0 {
         return Err(CommandLineError::Arguments(
             "--new-window only applies to opening a window".to_owned(),
         ));
@@ -227,8 +240,7 @@ pub(crate) fn parse_arguments(
 
     if let Some(&command) = instance_commands.first() {
         if instance_commands.len() > 1
-            || activation_service
-            || renderer_probe
+            || hidden_mode_count > 0
             || new_window
             || !path_arguments.is_empty()
         {
@@ -237,6 +249,15 @@ pub(crate) fn parse_arguments(
             ));
         }
         return Ok(CommandLineAction::Instance(command));
+    }
+
+    if file_share_daemon {
+        if path_arguments.is_empty() {
+            return Ok(CommandLineAction::FileShareDaemon);
+        }
+        return Err(CommandLineError::Arguments(
+            "--file-share-daemon does not accept path arguments".to_owned(),
+        ));
     }
 
     if renderer_probe {
@@ -425,7 +446,43 @@ mod tests {
         .expect_err("renderer probe must reject the activation service mode");
         assert!(matches!(mixed_mode_error, CommandLineError::Arguments(_)));
         assert!(!HELP_TEXT.contains("renderer-probe"));
+        assert!(!HELP_TEXT.contains("file-share-daemon"));
         assert!(HELP_TEXT.contains("--box"));
+    }
+
+    #[test]
+    fn hidden_file_share_daemon_rejects_extra_operands_and_other_modes() {
+        let root = TempDir::new().expect("create temp directory");
+
+        assert_eq!(
+            parse([OsString::from("--file-share-daemon")], root.path())
+                .expect("parse file share daemon"),
+            CommandLineAction::FileShareDaemon
+        );
+        assert!(parse(
+            [
+                OsString::from("--file-share-daemon"),
+                root.path().as_os_str().to_owned(),
+            ],
+            root.path(),
+        )
+        .is_err());
+        assert!(parse(
+            [
+                OsString::from("--file-share-daemon"),
+                OsString::from("--renderer-probe"),
+            ],
+            root.path(),
+        )
+        .is_err());
+        assert!(parse(
+            [
+                OsString::from("--file-share-daemon"),
+                OsString::from("--new-window"),
+            ],
+            root.path(),
+        )
+        .is_err());
     }
 
     #[test]

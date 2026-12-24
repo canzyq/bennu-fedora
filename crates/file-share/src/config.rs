@@ -8,7 +8,7 @@ pub const DEFAULT_BIND_LAN: &str = "0.0.0.0";
 pub const DEFAULT_BIND_LOCAL: &str = "127.0.0.1";
 
 /// Configuration for an HTTP + WebDAV file-sharing server (inspired by EchoFS).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ShareConfig {
     /// Root directory to expose.
     pub root: PathBuf,

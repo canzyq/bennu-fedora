@@ -104,7 +104,7 @@ fn view_control_page(browser: &FileBrowser) -> Element<'_, Message> {
     }
 
     if let Some(runtime) = &browser.file_share.runtime {
-        body = body.push(panel(access_and_qr_section(runtime, browser)));
+        body = body.push(panel(access_and_qr_section(runtime)));
     }
 
     body = body.push(panel(settings_section(browser)));
@@ -168,10 +168,7 @@ fn folder_and_status_section(browser: &FileBrowser) -> Element<'_, Message> {
     .into()
 }
 
-fn access_and_qr_section<'a>(
-    runtime: &'a FileShareRuntime,
-    browser: &'a FileBrowser,
-) -> Element<'a, Message> {
+fn access_and_qr_section<'a>(runtime: &'a FileShareRuntime) -> Element<'a, Message> {
     let mut content = column![readable_text(tr!("Access address")).font(BOLD)]
         .spacing(10)
         .width(Length::Fill);
@@ -224,7 +221,7 @@ fn access_and_qr_section<'a>(
             .align_y(Alignment::Center),
         );
 
-        if browser.user_config().file_share.webdav_enabled {
+        if runtime.info.webdav_enabled {
             let dav_url = format!("{url}/");
             content = content.push(muted_setting_text(tr!(
                 "WebDAV network drive: mount %1 in Finder, Explorer, or file managers.",

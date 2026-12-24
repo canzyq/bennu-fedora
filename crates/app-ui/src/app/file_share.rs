@@ -2,23 +2,23 @@
 //!
 //! 职责边界：
 //! - 窗口（`bennu-file-share`）作为辅助窗口由 `AuxiliaryWindow::FileShare` 统一登记；
-//! - 服务启动后可在后台常驻运行（关窗不中断共享，侧栏入口高亮提示运行中），
-//!   点「停止共享」或应用退出时彻底关闭并释放端口；
+//! - 共享服务托管在独立的后台守护进程（`bennu --file-share-daemon`）中，经用户私有 Unix
+//!   Socket 通信：关闭共享窗口或关闭整个 Bennu 主界面都不会中断共享；重新打开 Bennu 后会
+//!   自动接管运行中会话并高亮侧栏入口，仅在用户主动点击「停止共享」时彻底停止并释放端口；
 //! - 端口、监听范围、WebDAV、只读、隐藏文件、用户名与网页登录要求随 `UserConfig` 持久化，
 //!   密码仅留内存会话不落明文配置。
 
 use std::collections::VecDeque;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::process::{Command, ExitCode, Stdio};
 
 use file_share::{
-    AccessLogEntry, ShareConfig, ShareError, ShareEvent, ShareHandle, ShareServer,
+    AccessLogEntry, DaemonClientError, DaemonEvent, ShareConfig, ShareSessionInfo,
     DEFAULT_BIND_LAN, DEFAULT_BIND_LOCAL,
 };
 use iced::futures::SinkExt;
 use iced::widget::image;
 use iced::{window, Size, Task};
-use tokio::sync::broadcast;
 
 use super::FileBrowser;
 use crate::config::FileSharePreferences;
@@ -30,7 +30,54 @@ const DEFAULT_WIDTH: f32 = 460.0;
 const DEFAULT_HEIGHT: f32 = 620.0;
 const MIN_WIDTH: f32 = 380.0;
 const MIN_HEIGHT: f32 = 460.0;
-const MAX_ACCESS_LOGS: usize = 200;
+const MAX_ACCESS_LOGS: usize = file_share::daemon::MAX_DAEMON_ACCESS_LOGS;
+
+/// `bennu --file-share-daemon` 入口：仅起轻量化 Tokio 运行时托管 HTTP / WebDAV 服务，不拉起 GUI。
+pub(crate) fn run_daemon_process() -> ExitCode {
+    let runtime = match tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+    {
+        Ok(rt) => rt,
+        Err(error) => {
+            eprintln!("bennu: could not start file-share daemon runtime: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let socket_path = file_share::default_socket_path();
+    match runtime.block_on(file_share::run_daemon(socket_path)) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("bennu: file-share daemon exited with error: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn spawn_detached_daemon() -> Result<(), String> {
+    let exe = std::env::current_exe().map_err(|error| error.to_string())?;
+    let mut cmd = Command::new(exe);
+    cmd.arg(crate::command_line::FILE_SHARE_DAEMON_ARGUMENT)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        // 放入独立会话，关终端或退出 Bennu 主进程时不向守护进程传播信号。
+        unsafe {
+            cmd.pre_exec(|| {
+                if libc::setsid() == -1 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+    }
+    cmd.spawn().map_err(|error| error.to_string())?;
+    Ok(())
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) enum FileSharePage {
@@ -55,7 +102,13 @@ pub(crate) enum FileShareMessage {
     StopPressed,
     StartCompleted {
         generation: u64,
-        result: Result<StartedShare, String>,
+        result: Result<ShareSessionInfo, String>,
+    },
+    StopCompleted(Result<(), String>),
+    /// 启动或打开窗口时探测是否已有后台共享守护进程运行中。
+    DaemonStatusProbed {
+        generation: u64,
+        result: Option<(Option<ShareSessionInfo>, Vec<AccessLogEntry>)>,
     },
     /// 切换展示的局域网地址（同步更新二维码与复制链接目标）。
     AddressSelected(usize),
@@ -71,33 +124,20 @@ pub(crate) enum FileShareMessage {
     AuthUserChanged(String),
     AuthPassChanged(String),
     WebuiAuthToggled,
-    /// 服务事件流。
-    ServerEvent {
+    /// 守护进程事件流。
+    DaemonEvent {
         generation: u64,
-        event: ShareEvent,
+        event: DaemonEvent,
+    },
+    DaemonDisconnected {
+        generation: u64,
     },
     ClearLogsPressed,
 }
 
-/// 跨异步边界传回主线程的启动结果（包装成 `Clone` 以满足 `Message: Clone`）。
-#[derive(Clone)]
-pub(crate) struct StartedShare {
-    pub(crate) handle: Arc<ShareHandle>,
-    pub(crate) urls: Vec<String>,
-}
-
-impl std::fmt::Debug for StartedShare {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("StartedShare")
-            .field("urls", &self.urls)
-            .finish()
-    }
-}
-
 pub(crate) struct FileShareRuntime {
     pub(crate) generation: u64,
-    pub(crate) handle: Arc<ShareHandle>,
-    pub(crate) events: broadcast::Receiver<ShareEvent>,
+    pub(crate) info: ShareSessionInfo,
     pub(crate) urls: Vec<String>,
     pub(crate) selected_url: usize,
     pub(crate) qr_handle: Option<image::Handle>,
@@ -105,12 +145,26 @@ pub(crate) struct FileShareRuntime {
 }
 
 impl FileShareRuntime {
+    pub(crate) fn from_info(generation: u64, info: ShareSessionInfo) -> Self {
+        let urls = info.urls.clone();
+        let qr_handle = urls.first().map(|url| qr_image_handle(url));
+        Self {
+            generation,
+            info,
+            urls,
+            selected_url: 0,
+            qr_handle,
+            copied_url: false,
+        }
+    }
+
     pub(crate) fn current_url(&self) -> Option<&str> {
         self.urls.get(self.selected_url).map(String::as_str)
     }
 }
 
 pub(crate) struct FileShareState {
+    pub(crate) socket_path: PathBuf,
     pub(crate) page: FileSharePage,
     pub(crate) root_dir: Option<PathBuf>,
     pub(crate) port_input: String,
@@ -126,6 +180,7 @@ pub(crate) struct FileShareState {
 impl FileShareState {
     pub(crate) fn from_preferences(prefs: &FileSharePreferences) -> Self {
         Self {
+            socket_path: file_share::default_socket_path(),
             page: FileSharePage::Control,
             root_dir: None,
             port_input: prefs.port.to_string(),
@@ -144,57 +199,67 @@ impl FileShareState {
     }
 }
 
-/// 事件订阅键：按 generation 去重，服务重启后自动切换订阅流。
-struct FileShareEventKey {
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct FileShareSubscriptionKey {
+    socket_path: PathBuf,
     generation: u64,
-    seed: broadcast::Receiver<ShareEvent>,
-}
-
-impl PartialEq for FileShareEventKey {
-    fn eq(&self, other: &Self) -> bool {
-        self.generation == other.generation
-    }
-}
-
-impl Eq for FileShareEventKey {}
-
-impl std::hash::Hash for FileShareEventKey {
-    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
-        self.generation.hash(state);
-    }
 }
 
 pub(crate) fn file_share_event_subscription(
+    socket_path: PathBuf,
     generation: u64,
-    seed: broadcast::Receiver<ShareEvent>,
 ) -> iced::Subscription<Message> {
     iced::Subscription::run_with(
-        FileShareEventKey { generation, seed },
+        FileShareSubscriptionKey {
+            socket_path,
+            generation,
+        },
         file_share_event_stream,
     )
 }
 
 fn file_share_event_stream(
-    key: &FileShareEventKey,
+    key: &FileShareSubscriptionKey,
 ) -> impl iced::futures::Stream<Item = Message> + 'static {
+    let socket_path = key.socket_path.clone();
     let generation = key.generation;
-    let mut events = key.seed.resubscribe();
-    iced::stream::channel(128, async move |mut output| loop {
-        match events.recv().await {
-            Ok(event) => {
-                let stopped = matches!(event, ShareEvent::Stopped);
-                let _ = output
-                    .send(Message::FileShare(FileShareMessage::ServerEvent {
-                        generation,
-                        event,
-                    }))
-                    .await;
-                if stopped {
+    iced::stream::channel(128, async move |mut output| {
+        let Ok(mut sub) = file_share::daemon::DaemonSubscription::connect(&socket_path).await
+        else {
+            let _ = output
+                .send(Message::FileShare(FileShareMessage::DaemonDisconnected {
+                    generation,
+                }))
+                .await;
+            return;
+        };
+        loop {
+            match sub.next_event().await {
+                Ok(Some(event)) => {
+                    let stopped = matches!(event, DaemonEvent::Stopped);
+                    if output
+                        .send(Message::FileShare(FileShareMessage::DaemonEvent {
+                            generation,
+                            event,
+                        }))
+                        .await
+                        .is_err()
+                    {
+                        return;
+                    }
+                    if stopped {
+                        return;
+                    }
+                }
+                Ok(None) | Err(_) => {
+                    let _ = output
+                        .send(Message::FileShare(FileShareMessage::DaemonDisconnected {
+                            generation,
+                        }))
+                        .await;
                     return;
                 }
             }
-            Err(broadcast::error::RecvError::Lagged(_)) => continue,
-            Err(broadcast::error::RecvError::Closed) => return,
         }
     })
 }
@@ -217,18 +282,49 @@ fn file_share_window_settings() -> window::Settings {
     settings
 }
 
+fn format_daemon_start_error(error: DaemonClientError) -> String {
+    match error {
+        DaemonClientError::PortInUse { port } => tr!(
+            "Port %1 is already in use. Choose another port.",
+            port
+        ),
+        other => tr!("Could not start file share: %1", other),
+    }
+}
+
 impl FileBrowser {
     pub(crate) fn sync_file_share_inputs_from_config(&mut self) {
         self.file_share.port_input = self.user_config.file_share.port.to_string();
         self.file_share.port_invalid = false;
     }
 
-    pub(crate) fn stop_file_share_server(&mut self) {
+    /// 启动时或打开共享窗口时向后台守护进程探测是否已有运行中的共享会话。
+    pub(crate) fn probe_file_share_daemon(&self) -> Task<Message> {
+        let socket_path = self.file_share.socket_path.clone();
+        let generation = self.file_share.generation;
+        Task::perform(
+            async move { file_share::daemon::query_status(&socket_path).await.ok().flatten() },
+            move |result| {
+                Message::FileShare(FileShareMessage::DaemonStatusProbed { generation, result })
+            },
+        )
+    }
+
+    /// 主动停止后台文件共享守护进程（仅在用户点击「停止共享」时调用）。
+    pub(crate) fn stop_file_share_server(&mut self) -> Task<Message> {
         self.file_share.starting = false;
         self.file_share.generation = self.file_share.generation.wrapping_add(1);
-        if let Some(runtime) = self.file_share.runtime.take() {
-            runtime.handle.stop();
-        }
+        self.file_share.runtime = None;
+        self.file_share.error = None;
+        let socket_path = self.file_share.socket_path.clone();
+        Task::perform(
+            async move {
+                file_share::daemon::stop_share(&socket_path)
+                    .await
+                    .map_err(|error| error.to_string())
+            },
+            |result| Message::FileShare(FileShareMessage::StopCompleted(result)),
+        )
     }
 
     pub(crate) fn open_file_share_window(&mut self) -> Task<Message> {
@@ -237,10 +333,14 @@ impl FileBrowser {
                 self.file_share.root_dir = Some(dir);
             }
         }
-        Task::batch([
+        let mut tasks = vec![
             self.prepare_auxiliary_window_open(),
             self.ensure_file_share_window(),
-        ])
+        ];
+        if !self.file_share.is_running() && !self.file_share.starting {
+            tasks.push(self.probe_file_share_daemon());
+        }
+        Task::batch(tasks)
     }
 
     fn active_local_directory(&self) -> Option<PathBuf> {
@@ -268,6 +368,29 @@ impl FileBrowser {
         window::close(window)
     }
 
+    fn adopt_running_session(
+        &mut self,
+        info: ShareSessionInfo,
+        access_logs: Option<Vec<AccessLogEntry>>,
+    ) {
+        self.file_share.root_dir = Some(info.root.clone());
+        self.file_share.port_input = info.port.to_string();
+        self.file_share.port_invalid = false;
+        self.file_share.error = None;
+        if let Some(logs) = access_logs {
+            self.file_share.access_logs = logs.into_iter().take(MAX_ACCESS_LOGS).collect();
+        }
+        if let Some(existing) = &mut self.file_share.runtime {
+            if existing.info.session_id == info.session_id {
+                existing.info = info;
+                return;
+            }
+        }
+        self.file_share.generation = self.file_share.generation.wrapping_add(1);
+        let generation = self.file_share.generation;
+        self.file_share.runtime = Some(FileShareRuntime::from_info(generation, info));
+    }
+
     pub(crate) fn handle_file_share_message(&mut self, message: FileShareMessage) -> Task<Message> {
         match message {
             FileShareMessage::WindowRequested => self.open_file_share_window(),
@@ -282,7 +405,7 @@ impl FileBrowser {
                     .file_share
                     .runtime
                     .as_ref()
-                    .is_some_and(|rt| rt.handle.config().root == path);
+                    .is_some_and(|rt| rt.info.root == path);
                 self.file_share.root_dir = Some(path);
                 self.file_share.page = FileSharePage::Control;
                 let open = self.open_file_share_window();
@@ -322,38 +445,47 @@ impl FileBrowser {
                 Task::none()
             }
             FileShareMessage::StartPressed => self.start_file_share_server(),
-            FileShareMessage::StopPressed => {
-                self.stop_file_share_server();
-                self.file_share.error = None;
+            FileShareMessage::StopPressed => self.stop_file_share_server(),
+            FileShareMessage::StopCompleted(Ok(())) => Task::none(),
+            FileShareMessage::StopCompleted(Err(error)) => {
+                self.file_share.error = Some(error);
                 Task::none()
             }
             FileShareMessage::StartCompleted { generation, result } => {
                 if generation != self.file_share.generation {
-                    // 过期结果：立即停掉旧句柄防止端口泄漏。
-                    if let Ok(started) = result {
-                        started.handle.stop();
+                    // 启动期间用户已点「停止共享」：补发一次停止避免后台残留。
+                    if result.is_ok()
+                        && !self.file_share.starting
+                        && !self.file_share.is_running()
+                    {
+                        let socket_path = self.file_share.socket_path.clone();
+                        return Task::future(async move {
+                            let _ = file_share::daemon::stop_share(&socket_path).await;
+                        })
+                        .discard();
                     }
                     return Task::none();
                 }
                 self.file_share.starting = false;
                 match result {
-                    Ok(started) => {
-                        let events = started.handle.subscribe();
-                        let qr_handle = started.urls.first().map(|url| qr_image_handle(url));
+                    Ok(info) => {
                         self.file_share.error = None;
-                        self.file_share.runtime = Some(FileShareRuntime {
-                            generation,
-                            handle: started.handle,
-                            events,
-                            urls: started.urls,
-                            selected_url: 0,
-                            qr_handle,
-                            copied_url: false,
-                        });
+                        self.file_share.root_dir = Some(info.root.clone());
+                        self.file_share.runtime =
+                            Some(FileShareRuntime::from_info(generation, info));
                     }
                     Err(error) => {
                         self.file_share.error = Some(error);
                     }
+                }
+                Task::none()
+            }
+            FileShareMessage::DaemonStatusProbed { generation, result } => {
+                if generation != self.file_share.generation || self.file_share.starting {
+                    return Task::none();
+                }
+                if let Some((Some(info), access_logs)) = result {
+                    self.adopt_running_session(info, Some(access_logs));
                 }
                 Task::none()
             }
@@ -446,7 +578,7 @@ impl FileBrowser {
                 self.user_config.file_share.webui_auth = !self.user_config.file_share.webui_auth;
                 self.persist_user_preferences_command()
             }
-            FileShareMessage::ServerEvent { generation, event } => {
+            FileShareMessage::DaemonEvent { generation, event } => {
                 if self
                     .file_share
                     .runtime
@@ -456,20 +588,76 @@ impl FileBrowser {
                     return Task::none();
                 }
                 match event {
-                    ShareEvent::Access(entry) => {
-                        self.file_share.access_logs.push_front(entry);
-                        while self.file_share.access_logs.len() > MAX_ACCESS_LOGS {
-                            self.file_share.access_logs.pop_back();
+                    DaemonEvent::Snapshot {
+                        session,
+                        access_logs,
+                    } => {
+                        self.file_share.access_logs =
+                            access_logs.into_iter().take(MAX_ACCESS_LOGS).collect();
+                        match session {
+                            Some(info) => {
+                                self.file_share.root_dir = Some(info.root.clone());
+                                if let Some(rt) = &mut self.file_share.runtime {
+                                    if rt.info.session_id != info.session_id {
+                                        *rt = FileShareRuntime::from_info(generation, info);
+                                    } else {
+                                        rt.info = info;
+                                    }
+                                }
+                            }
+                            None => {
+                                self.file_share.runtime = None;
+                            }
                         }
                     }
-                    ShareEvent::Stopped => {
+                    DaemonEvent::Started(info) => {
+                        self.file_share.root_dir = Some(info.root.clone());
+                        self.file_share.error = None;
+                        self.file_share.runtime =
+                            Some(FileShareRuntime::from_info(generation, info));
+                    }
+                    DaemonEvent::Access { session_id, entry } => {
+                        if self
+                            .file_share
+                            .runtime
+                            .as_ref()
+                            .is_some_and(|rt| rt.info.session_id == session_id)
+                        {
+                            self.file_share.access_logs.push_front(entry);
+                            while self.file_share.access_logs.len() > MAX_ACCESS_LOGS {
+                                self.file_share.access_logs.pop_back();
+                            }
+                        }
+                    }
+                    DaemonEvent::LogsCleared => {
+                        self.file_share.access_logs.clear();
+                    }
+                    DaemonEvent::Stopped => {
                         self.file_share.runtime = None;
                     }
                 }
                 Task::none()
             }
+            FileShareMessage::DaemonDisconnected { generation } => {
+                if self
+                    .file_share
+                    .runtime
+                    .as_ref()
+                    .is_some_and(|rt| rt.generation == generation)
+                {
+                    self.file_share.runtime = None;
+                }
+                Task::none()
+            }
             FileShareMessage::ClearLogsPressed => {
                 self.file_share.access_logs.clear();
+                if self.file_share.is_running() {
+                    let socket_path = self.file_share.socket_path.clone();
+                    return Task::future(async move {
+                        let _ = file_share::daemon::clear_logs(&socket_path).await;
+                    })
+                    .discard();
+                }
                 Task::none()
             }
         }
@@ -488,8 +676,7 @@ impl FileBrowser {
         self.file_share.port_invalid = false;
         self.user_config.file_share.port = port;
 
-        // 如果已有运行中的服务，先停掉再按新配置启动。
-        let previous = self.file_share.runtime.take().map(|rt| rt.handle);
+        self.file_share.runtime = None;
         self.file_share.generation = self.file_share.generation.wrapping_add(1);
         let generation = self.file_share.generation;
         self.file_share.starting = true;
@@ -517,28 +704,13 @@ impl FileBrowser {
             auth_pass,
             webui_auth: prefs.webui_auth,
         };
+        let socket_path = self.file_share.socket_path.clone();
 
         Task::perform(
             async move {
-                if let Some(prev) = previous {
-                    prev.stop();
-                    // 给内核极短窗口释放监听套接字，避免同端口重启误报 AddrInUse。
-                    tokio::time::sleep(std::time::Duration::from_millis(40)).await;
-                }
-                match ShareServer::start(config).await {
-                    Ok(handle) => {
-                        let urls = handle.urls().to_vec();
-                        Ok(StartedShare {
-                            handle: Arc::new(handle),
-                            urls,
-                        })
-                    }
-                    Err(ShareError::PortInUse { port }) => Err(tr!(
-                        "Port %1 is already in use. Choose another port.",
-                        port
-                    )),
-                    Err(error) => Err(tr!("Could not start file share: %1", error)),
-                }
+                file_share::daemon::start_or_spawn(&socket_path, config, spawn_detached_daemon)
+                    .await
+                    .map_err(format_daemon_start_error)
             },
             move |result| {
                 Message::FileShare(FileShareMessage::StartCompleted { generation, result })
@@ -594,6 +766,22 @@ mod tests {
     use super::*;
     use crate::app::auxiliary_window::AuxiliaryWindow;
 
+    fn sample_session_info(root: PathBuf, session_id: u64) -> ShareSessionInfo {
+        ShareSessionInfo {
+            session_id,
+            root,
+            bind: DEFAULT_BIND_LOCAL.to_owned(),
+            port: 8080,
+            webdav_enabled: true,
+            read_only: false,
+            show_hidden: false,
+            auth_user: None,
+            has_auth_pass: false,
+            webui_auth: false,
+            urls: vec!["http://127.0.0.1:8080".to_owned()],
+        }
+    }
+
     #[test]
     fn opening_and_closing_window_tracks_auxiliary_window_id() {
         let (mut browser, _) = FileBrowser::new(crate::config::default_user_config());
@@ -610,17 +798,87 @@ mod tests {
     }
 
     #[test]
+    fn closing_file_share_window_keeps_sharing_running() {
+        let (mut browser, _) = FileBrowser::new(crate::config::default_user_config());
+        let dir = tempfile::tempdir().unwrap();
+        let info = sample_session_info(dir.path().to_path_buf(), 1);
+        browser.file_share.generation = 1;
+        browser.file_share.runtime = Some(FileShareRuntime::from_info(1, info));
+
+        let _ = browser.handle_file_share_message(FileShareMessage::WindowRequested);
+        assert!(browser.file_share_window.is_some());
+        let _ = browser.close_file_share_window();
+
+        assert_eq!(browser.file_share_window, None);
+        assert!(
+            browser.file_share.is_running(),
+            "closing the file share window must not stop sharing"
+        );
+    }
+
+    #[test]
+    fn application_shutdown_does_not_stop_background_file_share() {
+        let (mut browser, _) = FileBrowser::new(crate::config::default_user_config());
+        let dir = tempfile::tempdir().unwrap();
+        let info = sample_session_info(dir.path().to_path_buf(), 1);
+        browser.file_share.generation = 1;
+        browser.file_share.runtime = Some(FileShareRuntime::from_info(1, info));
+
+        let _ = browser.begin_application_shutdown();
+
+        assert!(
+            browser.file_share.is_running(),
+            "closing the Bennu UI must leave the background file-share session running"
+        );
+    }
+
+    #[test]
+    fn probing_running_daemon_reattaches_session_and_logs() {
+        let (mut browser, _) = FileBrowser::new(crate::config::default_user_config());
+        let dir = tempfile::tempdir().unwrap();
+        let info = sample_session_info(dir.path().to_path_buf(), 7);
+        let entry = AccessLogEntry {
+            timestamp: "12:34:56".into(),
+            client_ip: "192.168.1.5".into(),
+            method: "GET".into(),
+            path: "/hello.txt".into(),
+            status: 200,
+        };
+
+        let _ = browser.handle_file_share_message(FileShareMessage::DaemonStatusProbed {
+            generation: browser.file_share.generation,
+            result: Some((Some(info.clone()), vec![entry.clone()])),
+        });
+
+        assert!(browser.file_share.is_running());
+        assert_eq!(browser.file_share.root_dir.as_deref(), Some(dir.path()));
+        assert_eq!(
+            browser.file_share.runtime.as_ref().unwrap().info,
+            info
+        );
+        assert_eq!(browser.file_share.access_logs.len(), 1);
+        assert_eq!(browser.file_share.access_logs[0], entry);
+    }
+
+    #[test]
     fn settings_toggles_and_port_validation_update_preferences() {
         let (mut browser, _) = FileBrowser::new(crate::config::default_user_config());
-        assert_eq!(browser.user_config().file_share.port, file_share::DEFAULT_PORT);
+        assert_eq!(
+            browser.user_config().file_share.port,
+            file_share::DEFAULT_PORT
+        );
         assert!(browser.user_config().file_share.webdav_enabled);
         assert!(!browser.user_config().file_share.read_only);
 
         let _ = browser.handle_file_share_message(FileShareMessage::PortInputChanged("0".into()));
         assert!(browser.file_share.port_invalid);
-        assert_eq!(browser.user_config().file_share.port, file_share::DEFAULT_PORT);
+        assert_eq!(
+            browser.user_config().file_share.port,
+            file_share::DEFAULT_PORT
+        );
 
-        let _ = browser.handle_file_share_message(FileShareMessage::PortInputChanged("9090".into()));
+        let _ =
+            browser.handle_file_share_message(FileShareMessage::PortInputChanged("9090".into()));
         assert!(!browser.file_share.port_invalid);
         assert_eq!(browser.user_config().file_share.port, 9090);
 
@@ -640,7 +898,8 @@ mod tests {
         assert!(prefs.webui_auth);
 
         // Round-trip through UserPreferences -> StoredUserPreferences -> UserPreferences
-        let stored = crate::config::UserPreferences::from_user_config(browser.user_config()).to_stored();
+        let stored =
+            crate::config::UserPreferences::from_user_config(browser.user_config()).to_stored();
         let reloaded = crate::config::UserPreferences::from_stored(
             stored,
             &crate::config::default_user_config(),
@@ -649,36 +908,28 @@ mod tests {
     }
 
     #[test]
-    fn access_logs_are_capped_and_cleared() {
+    fn access_logs_are_capped_and_cleared_and_stop_clears_runtime() {
         let (mut browser, _) = FileBrowser::new(crate::config::default_user_config());
         let dir = tempfile::tempdir().unwrap();
-        let rt = tokio::runtime::Runtime::new().unwrap();
-        let mut cfg = ShareConfig::new(dir.path().to_path_buf());
-        cfg.bind = "127.0.0.1".to_owned();
-        cfg.port = 0;
-        let handle = rt.block_on(ShareServer::start(cfg)).unwrap();
-        let events = handle.subscribe();
-        let urls = handle.urls().to_vec();
-        browser.file_share.runtime = Some(FileShareRuntime {
-            generation: 1,
-            handle: Arc::new(handle),
-            events,
-            urls,
-            selected_url: 0,
-            qr_handle: None,
-            copied_url: false,
-        });
+        let socket_dir = tempfile::tempdir().unwrap();
+        browser.file_share.socket_path = socket_dir.path().join("test.sock");
+        let info = sample_session_info(dir.path().to_path_buf(), 1);
+        browser.file_share.generation = 1;
+        browser.file_share.runtime = Some(FileShareRuntime::from_info(1, info));
 
         for i in 0..(MAX_ACCESS_LOGS + 10) {
-            let _ = browser.handle_file_share_message(FileShareMessage::ServerEvent {
+            let _ = browser.handle_file_share_message(FileShareMessage::DaemonEvent {
                 generation: 1,
-                event: ShareEvent::Access(AccessLogEntry {
-                    timestamp: "12:00:00".into(),
-                    client_ip: "127.0.0.1".into(),
-                    method: "GET".into(),
-                    path: format!("/file-{i}.txt"),
-                    status: 200,
-                }),
+                event: DaemonEvent::Access {
+                    session_id: 1,
+                    entry: AccessLogEntry {
+                        timestamp: "12:00:00".into(),
+                        client_ip: "127.0.0.1".into(),
+                        method: "GET".into(),
+                        path: format!("/file-{i}.txt"),
+                        status: 200,
+                    },
+                },
             });
         }
         assert_eq!(browser.file_share.access_logs.len(), MAX_ACCESS_LOGS);
@@ -686,7 +937,7 @@ mod tests {
         let _ = browser.handle_file_share_message(FileShareMessage::ClearLogsPressed);
         assert!(browser.file_share.access_logs.is_empty());
 
-        browser.stop_file_share_server();
+        let _ = browser.handle_file_share_message(FileShareMessage::StopPressed);
         assert!(!browser.file_share.is_running());
     }
 }

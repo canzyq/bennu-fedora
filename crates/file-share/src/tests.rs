@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use reqwest::Method;
 
-use crate::{qr_image, qr_svg, ShareConfig, ShareError, ShareEvent, ShareServer};
+use crate::{qr_image, qr_svg, DaemonEvent, ShareConfig, ShareError, ShareEvent, ShareServer};
 
 fn loopback_config(root: PathBuf) -> ShareConfig {
     let mut cfg = ShareConfig::new(root);
@@ -557,4 +557,127 @@ fn qr_generators_produce_valid_outputs() {
     let svg = qr_svg("http://192.168.1.10:8080").unwrap();
     assert!(svg.starts_with("<svg"));
     assert!(svg.ends_with("</svg>"));
+}
+
+#[tokio::test]
+async fn daemon_persists_share_after_client_disconnects_until_explicit_stop() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("readme.txt"), b"still shared").unwrap();
+    let sock_dir = tempfile::tempdir().unwrap();
+    let sock_path = sock_dir.path().join("share.sock");
+
+    // Before daemon starts, query_status reports None.
+    assert!(crate::daemon::query_status(&sock_path)
+        .await
+        .unwrap()
+        .is_none());
+
+    let daemon_sock = sock_path.clone();
+    let daemon_task = tokio::spawn(async move {
+        crate::daemon::run_daemon_with_idle_timeout(
+            daemon_sock,
+            std::time::Duration::from_secs(5),
+        )
+        .await
+        .unwrap();
+    });
+
+    // Wait for daemon socket to become ready and start sharing via start_or_spawn.
+    let info = crate::daemon::start_or_spawn(
+        &sock_path,
+        loopback_config(dir.path().to_path_buf()),
+        || Ok(()),
+    )
+    .await
+    .unwrap();
+    let base = info.urls[0].clone();
+
+    // Connect a UI subscriber and verify initial snapshot, then drop it (simulates closing the UI).
+    let mut sub = crate::daemon::DaemonSubscription::connect(&sock_path)
+        .await
+        .unwrap();
+    let snapshot = tokio::time::timeout(std::time::Duration::from_secs(2), sub.next_event())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert!(matches!(
+        snapshot,
+        DaemonEvent::Snapshot {
+            session: Some(ref s),
+            ..
+        } if s.session_id == info.session_id && s.root == dir.path()
+    ));
+    drop(sub);
+
+    // With zero UI clients connected, the HTTP share MUST continue serving files.
+    let client = reqwest::Client::new();
+    let resp = client
+        .get(format!("{base}/readme.txt"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 200);
+    assert_eq!(resp.text().await.unwrap(), "still shared");
+
+    // Reopen UI: query_status returns the active session AND access logs collected while closed.
+    let (session, logs) = crate::daemon::query_status(&sock_path)
+        .await
+        .unwrap()
+        .expect("daemon must still be running");
+    assert_eq!(session.unwrap().session_id, info.session_id);
+    assert!(logs.iter().any(|entry| entry.path == "/readme.txt"));
+
+    // Clear logs propagates to daemon.
+    crate::daemon::clear_logs(&sock_path).await.unwrap();
+    let (_, cleared_logs) = crate::daemon::query_status(&sock_path)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(cleared_logs.is_empty());
+
+    // Attach another subscriber before clicking Stop and verify it receives Stopped.
+    let mut sub2 = crate::daemon::DaemonSubscription::connect(&sock_path)
+        .await
+        .unwrap();
+    let _ = sub2.next_event().await.unwrap();
+
+    // Explicit Stop shuts down HTTP server and exits the daemon cleanly.
+    crate::daemon::stop_share(&sock_path).await.unwrap();
+    let stopped_event = tokio::time::timeout(std::time::Duration::from_secs(2), sub2.next_event())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(stopped_event, Some(DaemonEvent::Stopped));
+
+    tokio::time::timeout(std::time::Duration::from_secs(2), daemon_task)
+        .await
+        .expect("daemon should exit after explicit stop")
+        .unwrap();
+
+    // HTTP server is no longer accepting connections and socket is cleaned up.
+    assert!(client.get(format!("{base}/readme.txt")).send().await.is_err());
+    assert!(crate::daemon::query_status(&sock_path)
+        .await
+        .unwrap()
+        .is_none());
+}
+
+#[tokio::test]
+async fn daemon_exits_when_idle_without_active_share() {
+    let sock_dir = tempfile::tempdir().unwrap();
+    let sock_path = sock_dir.path().join("idle.sock");
+
+    tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        crate::daemon::run_daemon_with_idle_timeout(
+            sock_path.clone(),
+            std::time::Duration::from_millis(80),
+        ),
+    )
+    .await
+    .expect("idle daemon should exit cleanly")
+    .unwrap();
+
+    assert!(!sock_path.exists());
 }

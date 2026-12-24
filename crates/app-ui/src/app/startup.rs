@@ -71,6 +71,7 @@ impl FileBrowser {
             // 上次以管理员身份拷出来的副本；它们只在这次运行里有用。
             Task::future(desktop_linux::remove_admin_file_copies()).discard(),
             self.read_toolbar_pictures(),
+            self.probe_file_share_daemon(),
         ])
     }
 

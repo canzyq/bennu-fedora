@@ -59,10 +59,19 @@ impl FileBrowser {
     }
 
     /// 一栏的宽。没拖过的栏把窗格一页均分成“可见栏数”份；拖过的按拖时的宽占一页的比例，
-    /// 跟着窗格变宽变窄。
+    /// 跟着窗格变宽变窄。等宽模式下新展开的更深栏继承统一的栏宽。
     pub(crate) fn column_width(&self, pane_id: BrowserPaneId, column_index: usize) -> f32 {
         let content_width = self.column_browser_content_width(pane_id);
-        if let Some(width) = self.column_width_overrides.get(&column_index).copied() {
+        let override_width = self
+            .column_width_overrides
+            .get(&column_index)
+            .copied()
+            .or_else(|| {
+                (self.user_config.column_width_adjust_mode == ColumnWidthAdjustMode::Uniform)
+                    .then(|| self.column_width_overrides.get(&0).copied())
+                    .flatten()
+            });
+        if let Some(width) = override_width {
             return scale_column_width_to_content_width(
                 width,
                 self.column_width_reference_content_width,
@@ -428,5 +437,30 @@ mod tests {
         assert_eq!(browser.user_config.visible_column_count, 5);
         assert!(browser.column_width_overrides.is_empty());
         assert_page_holds_visible_columns(&browser, browser.active_pane_id());
+    }
+
+    #[test]
+    fn deepest_last_column_can_be_resized_independently_and_inherits_uniform_width() {
+        let (mut browser, _) = FileBrowser::new(ui_thread_startup_config());
+        browser.main_window_width = 1_200.0;
+        let pane_id = browser.active_pane_id();
+        let last_index = browser.user_config.visible_column_count + 1;
+        let initial_width = browser.column_width(pane_id, last_index);
+
+        let _ = browser.start_column_resize_drag(last_index);
+        browser.update_column_resize_drag(Point::new(180.0, 0.0));
+        assert!(browser.finish_column_resize_drag());
+
+        assert_close(
+            browser.column_width(pane_id, last_index),
+            config::normalize_column_width(initial_width + 180.0),
+        );
+        // 独立模式下前面栏不受影响。
+        assert_close(browser.column_width(pane_id, 0), initial_width);
+
+        // 等宽模式下再展开更深一栏也沿用统一宽度。
+        let _ = browser.select_column_width_adjust_mode(ColumnWidthAdjustMode::Uniform);
+        let uniform = browser.column_width(pane_id, 0);
+        assert_close(browser.column_width(pane_id, last_index + 3), uniform);
     }
 }

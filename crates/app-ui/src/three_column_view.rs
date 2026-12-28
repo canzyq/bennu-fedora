@@ -125,9 +125,11 @@ pub(crate) fn column_browser_view<'a>(
 ) -> Element<'a, Message> {
     let rendered_directories = column_directories_for_pane(pane);
     crate::transfer_placeholder_view::retain_shown_columns(pane, &rendered_directories);
-    let visible_column_count = rendered_directories
-        .len()
-        .max(browser.user_config().visible_column_count);
+    let real_column_count = rendered_directories.len();
+    let configured_visible_columns = browser.user_config().visible_column_count;
+    let visible_column_count = real_column_count.max(configured_visible_columns);
+    let has_trailing_divider =
+        has_trailing_resize_divider(real_column_count, configured_visible_columns);
     let mut columns = Row::new().spacing(0).height(Length::Fill);
 
     for index in 0..visible_column_count {
@@ -149,14 +151,13 @@ pub(crate) fn column_browser_view<'a>(
             ));
         }
 
-        if index + 1 < visible_column_count {
+        if index + 1 < visible_column_count || has_trailing_divider {
             columns = columns.push(column_resize_divider(pane.id, index));
         }
     }
-    let real_column_count = rendered_directories.len();
     let scroll_spacer_width = end_scroll_spacer_width(
         real_column_count,
-        browser.user_config().visible_column_count,
+        configured_visible_columns,
         browser.pane_content_width_for(pane.id),
         browser.column_width(pane.id, real_column_count.saturating_sub(1)),
     );
@@ -377,18 +378,28 @@ fn empty_column(
     )
 }
 
-/// 最后一栏后面垫的空白：栏多过一页时最后一栏还能接着往左滚，最多滚到它贴着左边（宽 = 窗格宽 −
-/// 最后一栏宽），再往后没有了，怎么滚屏上都留着最后一栏。栏不够一页时空栏已经补满一页，不垫。
+/// 打开的真实目录栏已达到或超过一页可见栏数时，最后一栏右侧也要放一根拖拽分隔条，
+/// 否则打开到最深一层时无法拉宽最后一栏查看长文件名。
+pub(crate) fn has_trailing_resize_divider(
+    real_column_count: usize,
+    configured_visible_column_count: usize,
+) -> bool {
+    real_column_count > 0 && real_column_count >= configured_visible_column_count
+}
+
+/// 最后一栏后面垫的空白：栏达到或超过一页时最后一栏还能接着往左滚，最多滚到它贴着左边
+/// （宽 = 窗格宽 − 最后一栏宽 − 末尾分隔条宽），再往后没有了，怎么滚屏上都留着最后一栏
+/// 及它的右侧拖拽分隔条。栏不够一页时空栏已经补满一页，不垫。
 fn end_scroll_spacer_width(
     real_column_count: usize,
     visible_column_count: usize,
     viewport_width: f32,
     last_column_width: f32,
 ) -> f32 {
-    if real_column_count < visible_column_count {
+    if !has_trailing_resize_divider(real_column_count, visible_column_count) {
         return 0.0;
     }
-    (viewport_width - last_column_width).max(0.0)
+    (viewport_width - last_column_width - COLUMN_RESIZE_DIVIDER_WIDTH).max(0.0)
 }
 
 fn column_resize_divider(pane_id: BrowserPaneId, column_index: usize) -> Element<'static, Message> {
@@ -994,8 +1005,9 @@ mod tests {
         );
     }
 
-    /// 滚到最右时最后一栏正好贴着左边：内容宽减去视口宽 = 最后一栏左边的位置。栏宽、窗格宽
-    /// 怎么变都成立（分屏、拖宽过的栏），最后一栏比窗格还宽时不垫。
+    /// 滚到最右时最后一栏正好贴着左边：内容宽（含最后一栏右侧的拖拽分隔条）减去视口宽 =
+    /// 最后一栏左边的位置。栏宽、窗格宽怎么变都成立（分屏、拖宽过的栏），最后一栏加分隔条
+    /// 比窗格还宽时不垫。
     #[test]
     fn scrolling_to_the_end_leaves_the_last_column_at_the_left_edge() {
         let divider = COLUMN_RESIZE_DIVIDER_WIDTH;
@@ -1005,14 +1017,18 @@ mod tests {
             (6, 3, 420.0, 600.0),
             (5, 5, 96.0, 400.0),
         ] {
+            assert!(has_trailing_resize_divider(real, visible));
             let spacer = end_scroll_spacer_width(real, visible, viewport_width, column_width);
-            let content_width = real as f32 * column_width + (real - 1) as f32 * divider + spacer;
+            let content_width = real as f32 * (column_width + divider) + spacer;
             let last_column_left = (real - 1) as f32 * (column_width + divider);
             assert!(
                 (content_width - viewport_width - last_column_left).abs() < 0.01,
                 "{real} columns of {column_width} in {viewport_width}"
             );
         }
+        assert!(!has_trailing_resize_divider(0, 3));
+        assert!(!has_trailing_resize_divider(2, 3));
+        assert!(has_trailing_resize_divider(3, 3));
         assert_eq!(end_scroll_spacer_width(3, 4, 815.0, 200.0), 0.0);
         assert_eq!(end_scroll_spacer_width(5, 4, 300.0, 400.0), 0.0);
     }

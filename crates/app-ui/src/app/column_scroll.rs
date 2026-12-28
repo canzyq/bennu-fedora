@@ -7,8 +7,14 @@ use iced::{Rectangle, Task, Vector};
 
 use super::FileBrowser;
 use crate::model::{BrowserPaneId, ColumnBrowserViewport, Message, ScrollbarRegion};
-use crate::three_column_view::{column_directories, COLUMN_RESIZE_DIVIDER_WIDTH};
+use crate::three_column_view::{
+    column_directories, has_trailing_resize_divider, COLUMN_RESIZE_DIVIDER_WIDTH,
+};
 use crate::view::column_browser_scroll_id;
+
+/// 打开到最深一层时，在最后一栏右侧分隔条之外再多露出一点空白，避免分隔条贴在窗口最右边
+/// 与 5px 窗口缩放热区重叠，方便直接拖宽最后一栏。
+const TRAILING_DIVIDER_REVEAL_MARGIN: f32 = 16.0;
 
 /// 让一栏整个露出来，滚得最少：在左边外面就贴左边，在右边外面就贴右边，已经看得见就不动。
 /// 内容到最后一栏为止，所以怎么滚屏上都有栏。
@@ -16,6 +22,7 @@ struct ColumnBrowserRevealColumn {
     target: advanced_widget::Id,
     column_left_x: f32,
     column_right_x: f32,
+    trailing_margin: f32,
 }
 
 impl Operation<Message> for ColumnBrowserRevealColumn {
@@ -33,11 +40,13 @@ impl Operation<Message> for ColumnBrowserRevealColumn {
     ) {
         if id == Some(&self.target) {
             let max_offset_x = (content_bounds.width - bounds.width).max(0.0);
+            let effective_right_x = (self.column_right_x + self.trailing_margin)
+                .min(self.column_left_x + bounds.width);
             let target_offset_x = reveal_horizontal_range_offset(
                 translation.x.max(0.0),
                 bounds.width,
                 self.column_left_x,
-                self.column_right_x,
+                effective_right_x,
             )
             .clamp(0.0, max_offset_x);
             state.scroll_to(scrollable::AbsoluteOffset {
@@ -122,13 +131,24 @@ impl FileBrowser {
 
     fn reveal_column_index(&self, column_index: usize) -> Task<Message> {
         let pane_id = self.active_pane_id();
+        let real_column_count = column_directories(self).len();
         let column_left_x = (0..column_index)
             .map(|index| self.column_width(pane_id, index) + COLUMN_RESIZE_DIVIDER_WIDTH)
             .sum::<f32>();
+        let trailing_margin = if has_trailing_resize_divider(
+            real_column_count,
+            self.user_config.visible_column_count,
+        ) && column_index + 1 == real_column_count
+        {
+            COLUMN_RESIZE_DIVIDER_WIDTH + TRAILING_DIVIDER_REVEAL_MARGIN
+        } else {
+            0.0
+        };
         advanced_widget::operate(ColumnBrowserRevealColumn {
             target: column_browser_scroll_id(pane_id).into(),
             column_left_x,
             column_right_x: column_left_x + self.column_width(pane_id, column_index),
+            trailing_margin,
         })
     }
 }

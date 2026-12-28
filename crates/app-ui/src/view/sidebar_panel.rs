@@ -1,4 +1,4 @@
-use iced::widget::{button, column, container, mouse_area, row, scrollable, stack, Column, Space};
+use iced::widget::{button, container, mouse_area, row, scrollable, stack, Column, Space};
 use iced::{Alignment, Element, Length, Padding};
 
 use crate::app::smooth_scroll::{smooth_scroll, smooth_scroll_id};
@@ -113,16 +113,22 @@ pub(crate) fn sidebar_body<'a>(
     let sidebar_scroller = scrollable(smooth.capture(sidebar))
         .id(smooth_scroll_id(&scrollbar_region))
         .direction(enhanced_vertical_scrollbar_direction())
-        .style(enhanced_scrollbar_style);
+        .style(enhanced_scrollbar_style)
+        .height(Length::Fill);
     let sidebar_scroller = smooth.drive(enhanced_scrollbar(
         sidebar_scroller,
         ScrollbarAxis::Vertical,
     ));
-    // 列表只占自己的高（长到要滚时占满），剩下的空白才拖窗口：行不接按下，把手垫在列表
-    // 下面会抢走行的点击。
-    let sidebar_content_panel = container(column![sidebar_scroller, window_handle(shell)])
-        .width(Length::Fill)
-        .height(Length::Fill);
+    // 拖动面垫在侧栏滚动列表底层：各侧栏行、分组操作按钮与滚动条自己捕获左键按下，
+    // 未被捕获的空白与分组标题留白（收藏夹、网络、设备等上方空白与列表下方空白）均
+    // 可直接拖动窗口或双击最大化。
+    let sidebar_content_panel = container(
+        stack([window_handle(shell), sidebar_scroller])
+            .width(Length::Fill)
+            .height(Length::Fill),
+    )
+    .width(Length::Fill)
+    .height(Length::Fill);
 
     // 外层一直包着：拖动时才按条件包一层会改控件树，侧栏的滚动状态会被重建。
     let sidebar_content = mouse_area(sidebar_content_panel);

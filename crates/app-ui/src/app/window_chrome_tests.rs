@@ -57,6 +57,12 @@ fn drags_the_window(messages: &[Message]) -> bool {
         .any(|message| matches!(message, Message::WindowDragRequested(_)))
 }
 
+fn toggles_maximize(messages: &[Message]) -> bool {
+    messages
+        .iter()
+        .any(|message| matches!(message, Message::WindowMaximizeToggled(_)))
+}
+
 #[test]
 fn the_blank_under_the_sidebar_list_moves_the_window_and_its_rows_do_not() {
     let browser = browser(1200.0);
@@ -70,6 +76,114 @@ fn the_blank_under_the_sidebar_list_moves_the_window_and_its_rows_do_not() {
     let blank = Point::new(60.0, browser.main_window_height - 50.0);
     let (messages, _) = send(&browser, &[moved_to(blank), pressed()]);
     assert!(drags_the_window(&messages), "{messages:?}");
+}
+
+#[test]
+fn sidebar_section_headers_drag_and_double_click_maximize_while_rows_and_buttons_stay_clickable() {
+    use bennu_sidebar::{SidebarLocation, SidebarLocationKind};
+    use bennu_theme::sidebar_rows::{SIDEBAR_ROW_SPACING, SIDEBAR_SECTION_LABEL_HEIGHT};
+    use std::path::PathBuf;
+
+    let mut browser = browser(1200.0);
+    browser.sidebar_locations = vec![
+        SidebarLocation {
+            kind: SidebarLocationKind::Home,
+            label: "Home".into(),
+            path: PathBuf::from("/home/u"),
+        },
+        SidebarLocation {
+            kind: SidebarLocationKind::Bookmark,
+            label: "Work".into(),
+            path: PathBuf::from("/home/u/Work"),
+        },
+    ];
+    // 顶部固定 4 行（Home / Trash / LocalSend / File Share），后面紧接 Favorites 分组标题。
+    let top_rows_height = 4.0 * SIDEBAR_ROW_HEIGHT + 4.0 * SIDEBAR_ROW_SPACING;
+    let favorites_header_top = HEADER_BAR_HEIGHT + SIDEBAR_LIST_PADDING_TOP + top_rows_height;
+    let favorites_blank = Point::new(60.0, favorites_header_top + 6.0);
+    let (messages, _) = send(&browser, &[moved_to(favorites_blank), pressed()]);
+    assert!(
+        drags_the_window(&messages),
+        "Favorites header blank should drag: {messages:?}"
+    );
+    let (messages, _) = send(
+        &browser,
+        &[
+            moved_to(favorites_blank),
+            pressed(),
+            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+            pressed(),
+        ],
+    );
+    assert!(
+        toggles_maximize(&messages),
+        "double-clicking Favorites header blank should toggle maximize: {messages:?}"
+    );
+
+    // Favorites 标题下面的收藏行本身照常接点击，不触发拖窗。
+    let favorite_row = Point::new(
+        60.0,
+        favorites_header_top
+            + SIDEBAR_SECTION_LABEL_HEIGHT
+            + SIDEBAR_ROW_SPACING
+            + SIDEBAR_ROW_HEIGHT / 2.0,
+    );
+    let (messages, _) = send(&browser, &[moved_to(favorite_row), pressed()]);
+    assert!(
+        !drags_the_window(&messages),
+        "Favorite row should not drag window: {messages:?}"
+    );
+
+    // Network 分组标题的留白可拖窗，但其右侧「+」按钮仍正常响应添加连接。
+    let network_header_top = favorites_header_top
+        + SIDEBAR_SECTION_LABEL_HEIGHT
+        + SIDEBAR_ROW_SPACING
+        + SIDEBAR_ROW_HEIGHT
+        + SIDEBAR_ROW_SPACING;
+    let network_blank = Point::new(60.0, network_header_top + 8.0);
+    let (messages, _) = send(&browser, &[moved_to(network_blank), pressed()]);
+    assert!(
+        drags_the_window(&messages),
+        "Network header blank should drag: {messages:?}"
+    );
+
+    let add_network_button = Point::new(
+        browser.sidebar_layout_width() - 24.0,
+        network_header_top + SIDEBAR_SECTION_LABEL_HEIGHT - 10.0,
+    );
+    let (messages, _) = send(
+        &browser,
+        &[
+            moved_to(add_network_button),
+            pressed(),
+            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+        ],
+    );
+    assert!(
+        !drags_the_window(&messages),
+        "Network '+' button must not drag window: {messages:?}"
+    );
+    assert!(
+        messages.iter().any(|message| matches!(
+            message,
+            Message::NetworkConnection(crate::network_connections::NetworkConnectionMessage::AddRequested)
+        )),
+        "Network '+' button must still emit AddRequested: {messages:?}"
+    );
+
+    // 即使窗口较矮导致侧栏溢出可滚动，分组标题上方空白仍可拖窗，且滚动条轨道不被抢走。
+    browser.main_window_height = 360.0;
+    let (messages, _) = send(&browser, &[moved_to(favorites_blank), pressed()]);
+    assert!(
+        drags_the_window(&messages),
+        "Favorites header blank should still drag when sidebar overflows: {messages:?}"
+    );
+    let scrollbar_track = Point::new(browser.sidebar_layout_width() - 10.0, 120.0);
+    let (messages, _) = send(&browser, &[moved_to(scrollbar_track), pressed()]);
+    assert!(
+        !drags_the_window(&messages),
+        "Sidebar scrollbar track must not start window drag: {messages:?}"
+    );
 }
 
 /// 顶栏第一行里第一个接按下的控件（禁用的按钮不接，按下落到拖动面上）。

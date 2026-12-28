@@ -324,11 +324,11 @@ pub(crate) fn apply_session_message(
             move |result| Message::Session(window_id, SessionMessage::EntryRenamed { result }),
         ),
         SessionEffect::ReadClipboard => {
-            let wayland_clipboard = daemon
+            let clipboard = daemon
                 .natives
                 .get(&window_id)
-                .and_then(|native| native.wayland_clipboard());
-            Task::perform(read_clipboard_offer(wayland_clipboard), move |offer| {
+                .and_then(native_window::NativeWindowState::clipboard);
+            Task::perform(read_clipboard_offer(clipboard), move |offer| {
                 Message::Session(window_id, SessionMessage::ClipboardRead(offer))
             })
         }
@@ -445,11 +445,15 @@ fn pointer_point(
     }
 }
 
-/// 读剪贴板：文件（看过是文件夹还是文件）、图片，别的（文字、空的、读不了）都算没有。
+/// 读剪贴板：文件（看过是文件夹还是文件）、图片，别的（文字、空的、读不了、窗口没挂上数据设备）
+/// 都算没有。
 async fn read_clipboard_offer(
-    wayland_clipboard: Option<std::sync::Arc<desktop_linux::WaylandDndController>>,
+    clipboard: Option<desktop_linux::WaylandDataDevice>,
 ) -> ClipboardOffer {
-    match desktop_linux::read_desktop_clipboard_with_wayland(wayland_clipboard).await {
+    let Some(clipboard) = clipboard else {
+        return ClipboardOffer::Nothing;
+    };
+    match desktop_linux::read_desktop_clipboard(&clipboard).await {
         Ok(Some(DesktopClipboardContent::Files(selection))) => {
             let paths = selection.paths;
             let items = tokio::task::spawn_blocking(move || existing_items(paths))

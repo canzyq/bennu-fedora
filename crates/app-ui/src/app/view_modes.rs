@@ -160,8 +160,8 @@ impl FileBrowser {
     }
 
     /// 切到 List 后列表的真实起始视口:有可计算的主选中项时与
-    /// `view_switch_reveal_scroll` 的揭示落点一致(scroll_to 后位置要等
-    /// 滚动区停下才报告,落点只能在此同步推算),否则列表从顶部开始。
+    /// `view_switch_reveal_scroll` 的揭示落点一致(scroll_to 后位置要到
+    /// 下一次事件才报告,落点只能在此同步推算),否则列表从顶部开始。
     /// 不能沿用 `column_viewports` 记录:切换瞬间该键下还是多栏当前列
     /// 的滚动偏移,按它取 demand 范围会漏掉列表首屏行的元数据。
     fn list_demand_viewport_after_view_switch(&self) -> ColumnViewport {
@@ -954,6 +954,16 @@ impl FileBrowser {
                 Task::none()
             }
         }
+    }
+
+    /// 从窗口外交进来的选中（命令行、`FileManager1` 的 ShowItems）：列表到了才知道它在哪一行，那时滚到
+    /// 看得见，和往上走时选中刚出来的子文件夹一样。
+    pub(super) fn reveal_selection_once_listed(&mut self) {
+        self.pending_selection_reveal = self
+            .tab()
+            .selected
+            .clone()
+            .map(|path| (self.active_pane_id(), path));
     }
 
     /// 目录加载完成后补做视图切换聚焦：匹配挂起的选中项时纵向定位一次。

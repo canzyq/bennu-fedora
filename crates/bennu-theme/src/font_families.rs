@@ -1,4 +1,7 @@
 //! 界面用哪些字体：跟随系统（fontconfig）或用户在设置里选的，以及汉字等的回退。
+//!
+//! 界面字一律用黑体（无衬线）：宋体、明体、楷体、仿宋不进汉字回退，系统里有黑体时连「随便
+//! 找个有这个字的字体」那一步也不许落到它们上面。
 
 use std::process::{Child, Command, Stdio};
 use std::sync::OnceLock;
@@ -14,11 +17,17 @@ use unicode_script::{Script, UnicodeScript};
 const FONTCONFIG_QUERY_TIMEOUT: Duration = Duration::from_millis(300);
 const FONTCONFIG_POLL_INTERVAL: Duration = Duration::from_millis(2);
 
+/// 家族名里带这些的是宋体、明体、楷体、仿宋一类（fontconfig 不区分衬线与否，只能按名字认）。
+const NOT_SANS_MARKERS: [&str; 13] = [
+    "serif", "song", "ming", "mincho", "batang", "myeongjo", "myungjo", "kai", "fangsong",
+    "simsun", "宋", "明", "楷",
+];
+
 /// 定下来的回退和界面语言（cosmic-text 拿走以后读不回来，留一份）：SVG 里的字也照它找。
 static INTERFACE_FALLBACK: OnceLock<(CjkFallback, String)> = OnceLock::new();
 
 /// 让 `Font::DEFAULT` / `Font::MONOSPACE` 落到用户选的字体（空串 = 跟随系统）上，并按系统的设置
-/// 给汉字找字体；必须在 iced 首次排版前调用。
+/// 给汉字找黑体；必须在 iced 首次排版前调用。
 ///
 /// cosmic-text 0.15 把 sans-serif 写死成 "Open Sans"、monospace 写死成 "Noto Sans Mono"，
 /// 系统没装时逐字回退，中英文就会落到不同字体。这里改的是家族别名本身，所以所有
@@ -33,7 +42,7 @@ pub fn adopt_font_families(interface: &str, monospace: &str) {
     let sans = family("sans-serif:lang=en");
     let mono = family("monospace:lang=en");
     let language = region.fontconfig_language();
-    let han = spawn_fontconfig(&[
+    let candidates = spawn_fontconfig(&[
         "-s",
         "-f",
         "%{family[0]}\u{1f}%{lang}\u{1e}",
@@ -45,9 +54,9 @@ pub fn adopt_font_families(interface: &str, monospace: &str) {
     let mono = mono
         .and_then(finish_fontconfig_query)
         .and_then(|stdout| parse_fontconfig_family(&stdout));
-    let han = han
+    let candidates = candidates
         .and_then(finish_fontconfig_query)
-        .map(|stdout| families_supporting(&stdout, language))
+        .map(|stdout| Candidates::parse(&stdout))
         .unwrap_or_default();
 
     let mut font_system = font_system();
@@ -61,9 +70,11 @@ pub fn adopt_font_families(interface: &str, monospace: &str) {
         |family: Option<String>| family.map(|family| regional_variant(&database, &family, region));
     let sans = chosen_or_system(&database, interface, system(sans));
     let mono = chosen_or_system(&database, monospace, system(mono));
+    let han = candidates.sans_supporting(language);
     let fallback = CjkFallback::new(region, &han, |family, region| {
         regional_variant(&database, family, region)
-    });
+    })
+    .forbidding(&candidates.not_sans_cjk());
     let _ = INTERFACE_FALLBACK.set((fallback, locale.clone()));
     if let Some(family) = sans {
         database.set_sans_serif_family(family);
@@ -230,6 +241,7 @@ struct CjkFallback {
     han: &'static [&'static str],
     kana: &'static [&'static str],
     hangul: &'static [&'static str],
+    forbidden: &'static [&'static str],
 }
 
 impl CjkFallback {
@@ -257,7 +269,25 @@ impl CjkFallback {
             han: list(region),
             kana: list(HanRegion::Japan),
             hangul: list(HanRegion::Korea),
+            forbidden: PlatformFallback.forbidden_fallback(),
         }
+    }
+
+    /// 再禁掉这些宋体、明体一类的中日韩字体：排版库在列表里都找不到这个字时会「随便找个有这个
+    /// 字的」，不禁的话就落到它们上面。系统里一款黑体都没有（回退里只有没装的 Noto）时不禁，
+    /// 不然中文全成方框。
+    fn forbidding(mut self, not_sans: &[String]) -> Self {
+        let has_sans = self.han.len() > 1;
+        if has_sans && !not_sans.is_empty() {
+            let mut forbidden: Vec<&'static str> = self.forbidden.to_vec();
+            forbidden.extend(
+                not_sans
+                    .iter()
+                    .map(|family| &*Box::leak(family.clone().into_boxed_str())),
+            );
+            self.forbidden = Box::leak(forbidden.into_boxed_slice());
+        }
+        self
     }
 }
 
@@ -267,7 +297,7 @@ impl Fallback for CjkFallback {
     }
 
     fn forbidden_fallback(&self) -> &[&'static str] {
-        PlatformFallback.forbidden_fallback()
+        self.forbidden
     }
 
     fn script_fallback(&self, script: Script, locale: &str) -> &[&'static str] {
@@ -378,25 +408,69 @@ fn finish_fontconfig_query(mut child: Child) -> Option<Vec<u8>> {
     Some(child.wait_with_output().ok()?.stdout)
 }
 
-/// `fc-match -s` 排好的候选（每条「家族 US 支持的语言 RS」，语言用 `|` 隔开）里支持 `language`
-/// 的家族，按 fontconfig 的先后、去重。只取第一个不行：常见的配置让 sans-serif 先用一款西文字体、
-/// 再接中文字体，fontconfig 的头一个答案就没有汉字，汉字回退整个落空，排版库按字重挑随便哪个
-/// 有这个字的字体——常规字挑到黑体，粗体挑到只有宋体才有的 Bold（论坛 17520 #10）。
-fn families_supporting(stdout: &[u8], language: &str) -> Vec<String> {
-    let mut families: Vec<String> = Vec::new();
-    for record in String::from_utf8_lossy(stdout).split('\u{1e}') {
-        let Some((family, languages)) = record.split_once('\u{1f}') else {
-            continue;
-        };
-        let family = family.trim();
-        if !family.is_empty()
-            && languages.split('|').any(|supported| supported == language)
-            && !families.iter().any(|known| known == family)
-        {
-            families.push(family.to_owned());
-        }
+/// 宋体、明体、楷体、仿宋一类的家族；明说是黑体（带 Sans）的不算。
+fn is_not_sans(family: &str) -> bool {
+    let lower = family.to_lowercase();
+    if lower.contains("sans") {
+        return false;
     }
-    families
+    NOT_SANS_MARKERS.iter().any(|marker| lower.contains(marker))
+}
+
+/// `fc-match -s` 排好的候选：每条「家族 US 支持的语言 RS」，语言用 `|` 隔开。
+#[derive(Default)]
+struct Candidates {
+    records: Vec<(String, Vec<String>)>,
+}
+
+impl Candidates {
+    fn parse(stdout: &[u8]) -> Self {
+        let records = String::from_utf8_lossy(stdout)
+            .split('\u{1e}')
+            .filter_map(|record| {
+                let (family, languages) = record.split_once('\u{1f}')?;
+                let family = family.trim();
+                (!family.is_empty()).then(|| {
+                    (
+                        family.to_owned(),
+                        languages.split('|').map(str::to_owned).collect(),
+                    )
+                })
+            })
+            .collect();
+        Self { records }
+    }
+
+    /// 支持 `language` 的黑体，按 fontconfig 的先后、去重。只取第一个不行：常见的配置让
+    /// sans-serif 先用一款西文字体、再接中文字体，fontconfig 的头一个答案就没有汉字，汉字回退
+    /// 整个落空，排版库按字重挑随便哪个有这个字的字体——常规字挑到黑体，粗体挑到只有宋体才有
+    /// 的 Bold（论坛 17520 #10）。
+    fn sans_supporting(&self, language: &str) -> Vec<String> {
+        self.unique(|family, languages| {
+            !is_not_sans(family) && languages.iter().any(|supported| supported == language)
+        })
+    }
+
+    /// 支持任何一种中日韩语言的宋体、明体、楷体、仿宋。
+    fn not_sans_cjk(&self) -> Vec<String> {
+        const CJK: [&str; 5] = ["zh-cn", "zh-tw", "zh-hk", "ja", "ko"];
+        self.unique(|family, languages| {
+            is_not_sans(family)
+                && languages
+                    .iter()
+                    .any(|supported| CJK.contains(&supported.as_str()))
+        })
+    }
+
+    fn unique(&self, wanted: impl Fn(&str, &[String]) -> bool) -> Vec<String> {
+        let mut families: Vec<String> = Vec::new();
+        for (family, languages) in &self.records {
+            if wanted(family, languages) && !families.contains(family) {
+                families.push(family.clone());
+            }
+        }
+        families
+    }
 }
 
 fn parse_fontconfig_family(stdout: &[u8]) -> Option<String> {

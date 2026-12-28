@@ -29,6 +29,9 @@ impl FileBrowser {
                 Message::ApplicationShutdownPersisted(outcome) => {
                     self.accept_application_shutdown_persisted(outcome)
                 }
+                Message::DesktopActivationReceived(event) => {
+                    self.accept_desktop_activation_in_background(event)
+                }
                 _ => Task::none(),
             };
         }
@@ -53,6 +56,8 @@ impl FileBrowser {
         let directory_totals_command = self.count_stale_directory_totals();
         // 分组键对不上了（换了分组方式、补到了文件信息、过了零点）就交给后台重算。
         let root_groups_command = self.compute_stale_root_groups();
+        let window_icon_command = self.sync_window_icons();
+        let tab_strip_command = self.reveal_active_tabs();
         Task::batch([
             command,
             right_preview_panel_command,
@@ -64,6 +69,8 @@ impl FileBrowser {
             git_status_command,
             directory_totals_command,
             root_groups_command,
+            window_icon_command,
+            tab_strip_command,
         ])
     }
 
@@ -241,7 +248,7 @@ impl FileBrowser {
                 self.close_task_panel_once_empty();
                 Task::none()
             }
-            Message::ThumbnailBatchLoaded(outcomes) => self.accept_thumbnail_batch(outcomes),
+            Message::ThumbnailLoaded(outcome) => self.accept_thumbnail(outcome),
             // 读到了封面的文件夹要排上缩略图（排的时候按条目算请求，这时才算得出封面的）。
             Message::EntryAttributesFound => self.schedule_thumbnail_refresh(),
             Message::FolderStylesRead(read) => {
@@ -252,9 +259,6 @@ impl FileBrowser {
             Message::Tags(message) => self.handle_tag_message(message),
             Message::IconGridDirectoryToggled(pane_id, anchor) => {
                 self.toggle_icon_grid_directory(pane_id, anchor)
-            }
-            Message::IconGridPanelPressed(pane_id, directory) => {
-                self.press_icon_grid_panel(pane_id, directory)
             }
             Message::ListDirectoryToggled(pane_id, path) => {
                 self.toggle_list_directory(pane_id, path)
@@ -302,20 +306,6 @@ impl FileBrowser {
                     return Task::none();
                 }
                 self.handle_column_entry_clicked(path)
-            }
-            Message::ColumnBlankClicked(pane_id, path) => {
-                self.activate_pane(pane_id);
-                if self.pane_drag.is_some() || self.ctrl_shift_pane_drag_shortcut_is_pressed() {
-                    return Task::none();
-                }
-                self.start_column_blank_selection_marquee(path)
-            }
-            Message::ColumnPlaceholderPressed(pane_id) => {
-                self.activate_pane(pane_id);
-                if self.pane_drag.is_some() || self.ctrl_shift_pane_drag_shortcut_is_pressed() {
-                    return Task::none();
-                }
-                self.handle_column_placeholder_pressed()
             }
             Message::EntryReleased(pane_id, path) => {
                 let releasing_file_drag = self.file_drag.is_some();
@@ -421,13 +411,7 @@ impl FileBrowser {
                     self.request_breadcrumb_drop_target_bounds_measurement(),
                 ])
             }
-            Message::BlankAreaPressed(pane_id) => {
-                self.activate_pane(pane_id);
-                if self.pane_drag.is_some() || self.ctrl_shift_pane_drag_shortcut_is_pressed() {
-                    return Task::none();
-                }
-                self.start_selection_marquee()
-            }
+            Message::BlankPressed(pane_id, area) => self.press_blank(pane_id, area),
             Message::ColumnBlankRightClicked(pane_id, directory) => {
                 self.activate_pane(pane_id);
                 self.handle_column_blank_right_clicked(directory)
@@ -776,6 +760,8 @@ impl FileBrowser {
                 self.update_search_path_input(kind, value)
             }
             Message::SearchPathInputCommitted(kind) => self.commit_search_path_input(kind),
+            Message::BusiestDirectoriesLoaded(outcome) => self.accept_busiest_directories(outcome),
+            Message::BusyFolderExcluded(path) => self.exclude_busy_folder(path),
             Message::SearchPathDirectoryChooserPressed(kind) => {
                 self.open_search_path_directory_chooser(kind)
             }
@@ -940,6 +926,13 @@ impl FileBrowser {
             Message::ColumnWidthAdjustModeSelected(mode) => {
                 self.select_column_width_adjust_mode(mode)
             }
+            Message::BlankDoubleClickSelected(choice) => {
+                if self.user_config.blank_double_click == choice {
+                    return Task::none();
+                }
+                self.user_config.blank_double_click = choice;
+                self.persist_user_preferences_command()
+            }
             Message::StartupLocationPolicySelected(policy) => {
                 self.select_startup_location_policy(policy)
             }
@@ -1062,7 +1055,14 @@ impl FileBrowser {
                 self.activate_pane(pane_id);
                 self.close_tab(tab_id)
             }
-            Message::TabDragEntered(pane_id, tab_id) => self.reorder_dragged_tab(pane_id, tab_id),
+            Message::TabPointerEntered(pane_id, tab_id) => {
+                self.tab_pointer_entered(pane_id, tab_id)
+            }
+            Message::TabPointerLeft(pane_id, tab_id) => self.tab_pointer_left(pane_id, tab_id),
+            Message::TabStripWheeled(pane_id, delta) => self.switch_tab_by_wheel(pane_id, delta),
+            Message::TabStripScrolled(pane_id, scroll) => {
+                self.accept_tab_strip_scroll(pane_id, scroll)
+            }
             Message::TabDragFinished => self.finish_tab_drag_from_captured_release(),
             Message::TabFileDropEntered(id, tab) => self.accept_tab_file_drop_entered(id, tab),
             Message::TabFileDropExited(id, tab) => self.accept_tab_file_drop_exited(id, tab),
@@ -1161,18 +1161,8 @@ impl FileBrowser {
             Message::NewFolderFromSelection => self.new_folder_from_selection(),
             Message::CopyPathSelected => self.copy_selected_path_text(),
             Message::CreateSymlinkSelected => self.create_symlinks_for_selection(),
-            Message::PathTextCopied(result) => {
-                match result {
-                    Ok(()) => self.retract_global_error(GlobalErrorSource::ClipboardWrite),
-                    Err(error) => {
-                        self.show_global_error_from(GlobalErrorSource::ClipboardWrite, error)
-                    }
-                };
-                Task::none()
-            }
             Message::MoveSelected => self.move_selected(),
             Message::PastePending => self.paste_pending(),
-            Message::FileClipboardWriteFinished(result) => self.accept_file_clipboard_write(result),
             Message::DesktopClipboardReadFinished {
                 paste_target,
                 fallback_operation,
@@ -1183,7 +1173,7 @@ impl FileBrowser {
             Message::DesktopActivationRuntimeFailed(error) => {
                 self.accept_desktop_activation_runtime_failure(error)
             }
-            Message::WaylandDndWindowHandleLoaded(handle) => self.accept_wayland_dnd_handle(handle),
+            Message::WaylandWindowHandleLoaded(handle) => self.accept_wayland_dnd_handle(handle),
             Message::WaylandFilesDropped(drop) => self.accept_wayland_file_drop(drop),
             Message::WaylandFileDropFailed(target_session_id, details) => {
                 self.accept_wayland_drop_failure(target_session_id, details)

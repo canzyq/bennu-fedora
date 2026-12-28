@@ -1,10 +1,10 @@
-//! 普通文件 payload 的策略化搬运：克隆 → 内核快拷 → 用户态循环的阶梯执行。
+//! 普通文件 payload 的策略化搬运：克隆 → 内核快拷 → 内核 sendfile → 用户态循环的阶梯执行。
 
 use std::io::{self, SeekFrom};
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
-use rustix::fs::{copy_file_range, fadvise, ioctl_ficlone, Advice};
+use rustix::fs::{copy_file_range, fadvise, ioctl_ficlone, sendfile, Advice};
 use rustix::io::Errno;
 use tokio::fs::File;
 use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
@@ -13,8 +13,10 @@ use super::{PayloadCopyStrategy, TransferStrategyEngine};
 use crate::ops::copy::{CopyProgress, FileOperationControls, ProgressSender};
 use crate::FileError;
 
-/// `copy_file_range` 单块搬运量：8 MiB 在进度粒度与系统调用次数之间折中。
-const KERNEL_RANGE_CHUNK_SIZE: usize = 8 * 1024 * 1024;
+/// 内核搬运（`copy_file_range`、`sendfile`）单块搬运量，也是进度最细能报到多细：每块报一次，界面那边按
+/// 100 ms 合并。照 KDE 文件管理（KIO 本地复制每次 512 KiB、进度每秒最多十次）：原来 8 MiB 一块，U 盘每秒一两
+/// MiB 时要好几秒才动一下。页缓存里拷 512 MiB 量过，同盘 `copy_file_range` 最多慢一成，`sendfile` 不变，真盘上看不出。
+const KERNEL_CHUNK_SIZE: usize = 512 * 1024;
 /// 用户态循环缓冲：顺序大文件所需系统调用次数比旧 1 MiB 实现少 4 倍。
 const USER_LOOP_BUFFER_SIZE: usize = 4 * 1024 * 1024;
 
@@ -47,8 +49,70 @@ pub async fn copy_regular_file_payload(
         controls,
         progress,
     } = copy;
-    let (mut source_file, mut target_file, target_device) =
-        open_payload_files(source, target).await?;
+    let (source_file, target_file, target_device) = open_payload_files(source, target).await?;
+    let copied = copy_into_created_target(
+        CreatedTarget {
+            source,
+            target,
+            source_file,
+            target_file,
+            source_device,
+            target_device,
+        },
+        bytes_total,
+        engine,
+        controls,
+        progress,
+    )
+    .await;
+    if copied.is_err() {
+        // 目标是上面刚新建的，没写完就失败、取消了是自己的半成品，删掉不占盘（2026-12-19 用户定）。
+        remove_unfinished_target(target).await;
+    }
+    copied
+}
+
+/// 删掉没做完的目标。调用方返回的是复制为什么没成；删不掉是善后没做成，返回值装不下两个错，记警告
+/// （同 `trash_info_not_removed`）。已经没了（外层也删一遍）不算错。
+pub(crate) async fn remove_unfinished_target(target: &Path) {
+    match tokio::fs::remove_file(target).await {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => tracing::warn!(
+            target: "file_core::copy",
+            event = "unfinished_target_not_removed",
+            path = %target.display(),
+            %error,
+            "unfinished copy target could not be removed after the copy failed"
+        ),
+    }
+}
+
+/// 刚打开的源和刚新建的目标。
+struct CreatedTarget<'a> {
+    source: &'a Path,
+    target: &'a Path,
+    source_file: File,
+    target_file: File,
+    source_device: u64,
+    target_device: u64,
+}
+
+async fn copy_into_created_target(
+    created: CreatedTarget<'_>,
+    bytes_total: u64,
+    engine: &TransferStrategyEngine,
+    controls: &mut FileOperationControls,
+    progress: Option<&ProgressSender>,
+) -> Result<PayloadCopyOutcome, FileError> {
+    let CreatedTarget {
+        source,
+        target,
+        mut source_file,
+        mut target_file,
+        source_device,
+        target_device,
+    } = created;
     // tokio fs::File 默认单次派发上限 2 MiB,会对缓冲再切半;对齐后
     // 顺序大文件每个缓冲一次系统调用。
     source_file.set_max_buf_size(USER_LOOP_BUFFER_SIZE);
@@ -92,6 +156,18 @@ pub async fn copy_regular_file_payload(
                 )
                 .await
             }
+            PayloadCopyStrategy::KernelSend => {
+                try_kernel_send(
+                    source,
+                    target,
+                    &source_file,
+                    &target_file,
+                    controls,
+                    progress,
+                    bytes_total,
+                )
+                .await
+            }
             PayloadCopyStrategy::UserLoop => {
                 try_user_loop(UserLoopCopy {
                     source,
@@ -118,6 +194,9 @@ pub async fn copy_regular_file_payload(
                     }
                     PayloadCopyStrategy::KernelRange => {
                         engine.record_kernel_range_unsupported(source_device, target_device)
+                    }
+                    PayloadCopyStrategy::KernelSend => {
+                        engine.record_kernel_send_unsupported(source_device, target_device)
                     }
                     // 用户态循环不依赖任何设备能力，没有可降级的层级。
                     PayloadCopyStrategy::UserLoop => unreachable!(),
@@ -242,7 +321,7 @@ async fn try_kernel_range(
             Some(&mut source_offset),
             target_file,
             Some(&mut target_offset),
-            KERNEL_RANGE_CHUNK_SIZE,
+            KERNEL_CHUNK_SIZE,
         ) {
             Ok(0) => break,
             Ok(moved) => {
@@ -256,6 +335,7 @@ async fn try_kernel_range(
                         bytes_total,
                     });
                 }
+                yield_between_chunks().await;
             }
             Err(error) if first_chunk && is_unsupported_device_error(error) => {
                 return Err(StrategyFailure::UnsupportedDevice {
@@ -267,6 +347,67 @@ async fn try_kernel_range(
     }
     Ok(PayloadCopyOutcome {
         strategy: PayloadCopyStrategy::KernelRange,
+        bytes: bytes_done,
+    })
+}
+
+/// 内核搬运是同步系统调用，循环里别的地方都不等（运行中的 `wait_until_running` 立刻返回），不让一下的话
+/// 整个文件拷完之前一直占着这条工作线程。刚发的进度唤醒的汇总任务排在这条线程上、别的线程拿不走，要等这个
+/// 文件拷完才轮到：慢盘上任务进度停好几秒再一下跳一大截（#5，2026-12-13 的录屏：U 盘或机械盘上每秒 20 多
+/// MiB，进度停在 208 MiB 六秒，目录体积一直在涨）。
+async fn yield_between_chunks() {
+    tokio::task::yield_now().await;
+}
+
+/// 跨文件系统时的内核搬运：源按显式偏移读，目标从它自己的读写位置（新建的空文件，从 0 开始）往后写；
+/// 降级重试前 `reset_target_for_retry` 把位置拨回 0。
+async fn try_kernel_send(
+    source: &Path,
+    target: &Path,
+    source_file: &File,
+    target_file: &File,
+    controls: &mut FileOperationControls,
+    progress: Option<&ProgressSender>,
+    bytes_total: u64,
+) -> Result<PayloadCopyOutcome, StrategyFailure> {
+    let mut source_offset = 0u64;
+    let mut bytes_done = 0u64;
+    let mut first_chunk = true;
+    loop {
+        controls
+            .wait_until_running()
+            .await
+            .map_err(control_failure)?;
+        match sendfile(
+            target_file,
+            source_file,
+            Some(&mut source_offset),
+            KERNEL_CHUNK_SIZE,
+        ) {
+            Ok(0) => break,
+            Ok(moved) => {
+                bytes_done += moved as u64;
+                first_chunk = false;
+                if let Some(progress) = progress {
+                    let _ = progress.send(CopyProgress {
+                        from: source.to_path_buf(),
+                        to: target.to_path_buf(),
+                        bytes_done,
+                        bytes_total,
+                    });
+                }
+                yield_between_chunks().await;
+            }
+            Err(error) if first_chunk && is_unsupported_device_error(error) => {
+                return Err(StrategyFailure::UnsupportedDevice {
+                    from: PayloadCopyStrategy::KernelSend,
+                });
+            }
+            Err(error) => return Err(StrategyFailure::Io(error.into())),
+        }
+    }
+    Ok(PayloadCopyOutcome {
+        strategy: PayloadCopyStrategy::KernelSend,
         bytes: bytes_done,
     })
 }
@@ -344,8 +485,11 @@ async fn reset_target_for_retry(target_file: &mut File) -> Result<(), io::Error>
 /// 因此同样安全；错误一律忽略，这是纯优化提示。
 fn advise_dont_need(source_file: &File, target_file: &File, strategy: PayloadCopyStrategy) {
     let _ = fadvise(source_file, 0, None, Advice::DontNeed);
-    // 目标端仅 UserLoop 走过完整脏页路径;DONTNEED 不会释放脏页,安全。
-    if strategy == PayloadCopyStrategy::UserLoop {
+    // 目标端只有 sendfile 和 UserLoop 经页缓存写入;DONTNEED 不会释放脏页,安全。
+    if matches!(
+        strategy,
+        PayloadCopyStrategy::KernelSend | PayloadCopyStrategy::UserLoop
+    ) {
         let _ = fadvise(target_file, 0, None, Advice::DontNeed);
     }
 }

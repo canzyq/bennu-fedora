@@ -1,14 +1,12 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::time::Duration;
 
 use bennu_state::{BrowserSessionStore, StateDatabase, UserSettingsStore};
 use desktop_linux::{
     installed_terminals, is_application_desktop_entry, is_native_executable, launch_desktop_entry,
     launch_executable, launch_executable_in_terminal, open_terminal_at_directory, open_url,
-    read_desktop_clipboard_with_wayland, write_file_clipboard_with_wayland, FileClipboardSelection,
-    TerminalChoice, WaylandDndController,
+    read_desktop_clipboard, FileClipboardError, TerminalChoice, WaylandDataDevice,
 };
 use file_core::{
     check_transfer_conflicts as check_core_transfer_conflicts,
@@ -100,7 +98,7 @@ mod search_service_endpoint;
 mod search_service_recovery;
 mod search_service_systemd;
 pub(crate) use search_service::{
-    configure_search_paths_command, ensure_search_service_command,
+    busiest_directories_command, configure_search_paths_command, ensure_search_service_command,
     read_directory_fallback_preferences, search_path_configuration_command,
     search_path_directory_chooser_command, search_service_status_command,
 };
@@ -196,14 +194,14 @@ pub(crate) fn path_suggestions_command(request: AddressSuggestionRequest) -> Tas
     )
 }
 
-pub(crate) fn thumbnail_batch_command(
-    cache_dir: PathBuf,
-    works: Vec<ThumbnailWork>,
-) -> Task<Message> {
-    Task::perform(
-        load_thumbnail_batch(cache_dir, works),
-        Message::ThumbnailBatchLoaded,
-    )
+/// 每张缩略图一个任务，做完一张回来一张（见 `FileBrowser::accept_thumbnail`）。
+pub(crate) fn thumbnail_commands(cache_dir: PathBuf, works: Vec<ThumbnailWork>) -> Task<Message> {
+    Task::batch(works.into_iter().map(|work| {
+        Task::perform(
+            load_thumbnail(cache_dir.clone(), work),
+            Message::ThumbnailLoaded,
+        )
+    }))
 }
 
 /// 关于页的开源仓库链接；点击后交给系统默认浏览器。
@@ -420,37 +418,23 @@ pub(crate) fn open_new_window_command(directory: PathBuf) -> Task<Message> {
     )
 }
 
-pub(crate) fn write_file_clipboard_command(
-    selection: FileClipboardSelection,
-    wayland_clipboard: Option<Arc<WaylandDndController>>,
-) -> Task<Message> {
-    Task::perform(
-        async move {
-            write_file_clipboard_with_wayland(selection, wayland_clipboard)
-                .await
-                .map_err(|error| error.to_string())
-        },
-        Message::FileClipboardWriteFinished,
-    )
-}
-
+/// `clipboard` 是 `None` 时（X11、主窗口还没挂上数据设备）读不了，粘贴退回本程序记着的那一批。
 pub(crate) fn read_desktop_clipboard_command(
+    clipboard: Option<WaylandDataDevice>,
     paste_target: LandingFolder,
     fallback_operation: Option<PendingOperation>,
-    wayland_clipboard: Option<Arc<WaylandDndController>>,
 ) -> Task<Message> {
     let issued_target = paste_target;
     let issued_fallback = fallback_operation.clone();
     Task::perform(
         async move {
-            read_desktop_clipboard_with_wayland(wayland_clipboard)
-                .await
-                .map_err(|error| error.to_string())
+            let clipboard = clipboard.ok_or(FileClipboardError::Unavailable)?;
+            read_desktop_clipboard(&clipboard).await
         },
         move |content| Message::DesktopClipboardReadFinished {
             paste_target: issued_target.clone(),
             fallback_operation: issued_fallback.clone(),
-            content,
+            content: content.map_err(|error| error.to_string()),
         },
     )
 }
@@ -710,56 +694,23 @@ async fn persist_column_width_overrides(
     .map_err(|error| error.to_string())
 }
 
-async fn load_thumbnail_batch(
-    cache_dir: PathBuf,
-    works: Vec<ThumbnailWork>,
-) -> Vec<ThumbnailLoadOutcome> {
-    let mut handles = Vec::with_capacity(works.len());
-    for work in works {
-        let task_cache_dir = cache_dir.clone();
-        let fallback_work = work.clone();
-        let handle = tokio::spawn(async move {
-            let outcome = match work.load_policy {
-                ThumbnailLoadPolicy::LoadOrGenerate => {
-                    match thumbnails::load_or_generate_thumbnail(
-                        task_cache_dir,
-                        work.request.clone(),
-                    )
-                    .await
-                    {
-                        Ok(thumbnail) => ThumbnailLoadResult::Ready(thumbnail),
-                        Err(error) => ThumbnailLoadResult::Failed(error.to_string()),
-                    }
-                }
-                ThumbnailLoadPolicy::CacheOnly => {
-                    match thumbnails::load_cached_thumbnail(task_cache_dir, work.request.clone())
-                        .await
-                    {
-                        Ok(Some(thumbnail)) => ThumbnailLoadResult::Ready(thumbnail),
-                        Ok(None) => ThumbnailLoadResult::CacheMiss,
-                        Err(error) => ThumbnailLoadResult::Failed(error.to_string()),
-                    }
-                }
-            };
-            ThumbnailLoadOutcome {
-                work,
-                result: outcome,
+async fn load_thumbnail(cache_dir: PathBuf, work: ThumbnailWork) -> ThumbnailLoadOutcome {
+    let result = match work.load_policy {
+        ThumbnailLoadPolicy::LoadOrGenerate => {
+            match thumbnails::load_or_generate_thumbnail(cache_dir, work.request.clone()).await {
+                Ok(thumbnail) => ThumbnailLoadResult::Ready(thumbnail),
+                Err(error) => ThumbnailLoadResult::Failed(error.to_string()),
             }
-        });
-        handles.push((fallback_work, handle));
-    }
-
-    let mut outcomes = Vec::with_capacity(handles.len());
-    for (fallback_work, handle) in handles {
-        match handle.await {
-            Ok(outcome) => outcomes.push(outcome),
-            Err(error) => outcomes.push(ThumbnailLoadOutcome {
-                work: fallback_work,
-                result: ThumbnailLoadResult::Failed(format!("thumbnail task failed: {error}")),
-            }),
         }
-    }
-    outcomes
+        ThumbnailLoadPolicy::CacheOnly => {
+            match thumbnails::load_cached_thumbnail(cache_dir, work.request.clone()).await {
+                Ok(Some(thumbnail)) => ThumbnailLoadResult::Ready(thumbnail),
+                Ok(None) => ThumbnailLoadResult::CacheMiss,
+                Err(error) => ThumbnailLoadResult::Failed(error.to_string()),
+            }
+        }
+    };
+    ThumbnailLoadOutcome { work, result }
 }
 
 async fn load_sidebar_locations(

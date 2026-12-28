@@ -63,7 +63,7 @@ pub use archive_progress::{ArchiveEntryProgress, ArchiveProgress};
 pub use archive_vfs::{
     archive_path_identity, extract_archive_members_with_controls_and_progress,
     materialize_archive_member_for_open, real_directory_outside_archive,
-    ArchiveMemberExtractionRequest, ArchivePathIdentity,
+    ArchiveMemberExtractionRequest, ArchiveMembership, ArchivePathIdentity,
 };
 pub use checksum::{
     algorithms_matching_digest, compute_file_checksums, find_checksum_entry, is_plausible_digest,
@@ -134,8 +134,9 @@ pub use sort::{
     sort_entry_indices, sort_is_ready, SortDirection, SortField,
 };
 pub use tags::{
-    apply_tag_edits, change_tags, read_tags, tag_key, Tag, TagChangeReport, TagColor, TagEdit,
-    TagName, TagNameError, TAGS_ATTRIBUTE, TAG_COLORS_ATTRIBUTE,
+    apply_tag_edits, change_tags, read_tags, tag_in_scope, tag_key, tag_levels, Tag,
+    TagChangeReport, TagColor, TagEdit, TagName, TagNameError, TAGS_ATTRIBUTE,
+    TAG_COLORS_ATTRIBUTE,
 };
 pub use transfer_conflict::{
     check_transfer_conflicts, claim_keep_both_targets, is_transfer_target_available,

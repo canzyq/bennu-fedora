@@ -3,6 +3,7 @@
 [![AUR](https://img.shields.io/aur/version/bennu-bin)](https://aur.archlinux.org/packages/bennu-bin)
 [![License](https://img.shields.io/github/license/nsjsv/Bennu)](LICENSE)
 [![Telegram](https://img.shields.io/badge/Telegram-Group-26A5E4?logo=telegram&logoColor=white)](https://t.me/bennu_chat)
+[![Afdian](https://img.shields.io/badge/Afdian-Sponsor-946CE6)](https://afdian.com/a/bennu)
 
 English | [简体中文](README.zh-CN.md)
 
@@ -39,7 +40,7 @@ Developed and tested mainly on Wayland.
 ## Features
 
 - **Multi-column browsing, with a familiar list view too.** Expand directories column by column along the hierarchy, or switch to a list view better suited for scanning and sorting. Tabs and split panes let you work with multiple locations at once. A dock on the right holds info, tasks, quick actions, a folder tree, and a built-in terminal.
-- **You decide the search scope.** Search the current directory recursively, your Home, or all indexed locations, add custom indexed directories in Settings, and filter by tag, type, or size. Indexing runs at the lowest priority in the background. When the background service is unavailable, current-directory search still falls back to a local scan.
+- **You decide the search scope.** Search the current directory recursively, your Home, or all indexed locations, add custom indexed directories in Settings, and filter by tag, type, or size. Indexing runs at the lowest priority in the background. Folders outside the index, or any folder while the background service is unavailable, are searched with a local scan.
 - **Take a peek instead of opening another app.** Preview text, Markdown, CSV tables, directory trees, archives, fonts, PDF, Office documents, images (including AVIF, HEIC, JPEG XL, and camera raw), audio, and video, with adjustable playback speed. Some formats need optional dependencies.
 - **Safe with files you don't trust.** Images and similar files are decoded in a separate, locked-down process; external tools such as ffmpeg, poppler, LibreOffice, 7z, and git only reach the files they work on and can't go online.
 - **Copying and moving you can rely on.** Tasks run side by side, write to a temporary file and rename it at the end, and stop before starting when the target disk is too full. Pause, cancel, or retry failed ones; closing the window lets them finish in the background and notifies you.
@@ -117,6 +118,7 @@ bennu
 | `bennu ~/Downloads ~/Documents`| Opens multiple locations as tabs in one pane, in order|
 | `bennu report.pdf notes.txt`| Opens each file's folder and selects it|
 | `bennu --new-window .`| Opens a separate window, whatever the launch behavior setting says|
+| `bennu --select ~/Downloads`| Selects the folder in its parent instead of opening it (what "show in folder" from other apps does)|
 | `bennu --box`| Opens the super box (in the running window if Bennu is already open)|
 | `bennu --show` / `--hide` / `--toggle`| Bring the window to the front (starting Bennu if needed) / close it / close it when it is in front, otherwise bring it to the front. Meant for a key binding|
 
@@ -147,7 +149,7 @@ Arch Linux is used as the example below. First install the Rust toolchain, build
 
 ```bash
 sudo pacman -S --needed base-devel git rust cargo pkgconf \
-  acl alsa-lib dav1d fontconfig glib2 libjpeg-turbo libnotify libxkbcommon wayland wl-clipboard xdg-utils
+  acl alsa-lib dav1d fontconfig glib2 libjpeg-turbo libnotify libxkbcommon wayland xdg-utils
 ```
 
 Clone the repository, build, and run:
@@ -219,6 +221,10 @@ If the code in your PR is primarily AI-generated, or heavily modified with AI as
 ```
 
 When AI was used only for minor wording, research, or troubleshooting help, no tag is needed.
+
+## Support
+
+Bennu is free and open source. If it helps you, you can support it on [Afdian](https://afdian.com/a/bennu).
 
 ## License
 

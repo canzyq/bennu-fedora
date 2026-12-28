@@ -38,6 +38,9 @@ fn ladder_downgrades_monotonically_and_never_upgrades() {
     assert_eq!(engine.strategy(7, 7), PayloadCopyStrategy::KernelRange);
 
     engine.record_kernel_range_unsupported(7, 7);
+    assert_eq!(engine.strategy(7, 7), PayloadCopyStrategy::KernelSend);
+
+    engine.record_kernel_send_unsupported(7, 7);
     assert_eq!(engine.strategy(7, 7), PayloadCopyStrategy::UserLoop);
 
     engine.record_kernel_clone_unsupported(7, 7);
@@ -133,6 +136,36 @@ async fn forced_user_loop_copies_and_second_file_hits_cached_strategy() {
     }
 }
 
+/// 跨文件系统时内核快拷报 EXDEV，降到 sendfile：比一块大的文件也整个搬过去，目标从头写起。
+#[tokio::test]
+async fn a_file_larger_than_one_chunk_is_copied_whole_by_sendfile() {
+    let directory = tempfile::tempdir().unwrap();
+    let source_path = directory.path().join("source.bin");
+    let content = write_random_file(&source_path, 17 * 1024 * 1024 + 123).await;
+    let source_device = std::fs::symlink_metadata(&source_path).unwrap().dev();
+    let engine = TransferStrategyEngine::probe(source_device, directory.path());
+    engine.record_kernel_clone_unsupported(source_device, source_device);
+    engine.record_kernel_range_unsupported(source_device, source_device);
+    let mut controls = running_controls();
+
+    let target_path = directory.path().join("target.bin");
+    let outcome = copy_regular_file_payload(RegularFilePayloadCopy {
+        source: &source_path,
+        target: &target_path,
+        source_device,
+        bytes_total: content.len() as u64,
+        engine: &engine,
+        controls: &mut controls,
+        progress: None,
+    })
+    .await
+    .unwrap();
+
+    assert_eq!(outcome.strategy, PayloadCopyStrategy::KernelSend);
+    assert_eq!(outcome.bytes, content.len() as u64);
+    assert_eq!(std::fs::read(&target_path).unwrap(), content);
+}
+
 #[tokio::test]
 async fn unsupported_ladder_falls_back_to_user_loop_and_still_copies() {
     let directory = tempfile::tempdir().unwrap();
@@ -144,6 +177,7 @@ async fn unsupported_ladder_falls_back_to_user_loop_and_still_copies() {
     // 用户态循环并完成搬运,而不是报错。
     engine.record_kernel_clone_unsupported(source_device, source_device);
     engine.record_kernel_range_unsupported(source_device, source_device);
+    engine.record_kernel_send_unsupported(source_device, source_device);
     let mut controls = running_controls();
 
     let target_path = directory.path().join("target.bin");
@@ -216,9 +250,11 @@ async fn every_strategy_reports_one_start_and_one_completion_per_file() {
     for (size, strategy) in [
         (0, None),
         (0, Some(PayloadCopyStrategy::KernelRange)),
+        (0, Some(PayloadCopyStrategy::KernelSend)),
         (0, Some(PayloadCopyStrategy::UserLoop)),
         (3 * 1024 * 1024, None),
         (3 * 1024 * 1024, Some(PayloadCopyStrategy::KernelRange)),
+        (3 * 1024 * 1024, Some(PayloadCopyStrategy::KernelSend)),
         (3 * 1024 * 1024, Some(PayloadCopyStrategy::UserLoop)),
     ] {
         let source_path = directory.path().join(format!("source-{size}-{strategy:?}"));
@@ -294,4 +330,51 @@ async fn cancel_while_paused_in_user_loop_returns_cancelled() {
     cancellation.cancel();
     let error = copy_task.await.unwrap().unwrap_err();
     assert!(matches!(error, FileError::Cancelled));
+}
+
+/// 内核搬运每块之间让出线程：同一条线程上的进度接收方在文件拷完之前就收到中途的进度（#5）。
+/// 单线程运行时里，不让的话接收方要等整个文件拷完才轮到。
+#[tokio::test]
+async fn progress_of_a_kernel_copy_is_seen_before_the_file_is_done() {
+    let directory = tempfile::tempdir().unwrap();
+    for strategy in [
+        PayloadCopyStrategy::KernelRange,
+        PayloadCopyStrategy::KernelSend,
+    ] {
+        let source_path = directory.path().join(format!("source-{strategy:?}"));
+        let content = write_random_file(&source_path, 24 * 1024 * 1024).await;
+        let total = content.len() as u64;
+        let source_device = std::fs::symlink_metadata(&source_path).unwrap().dev();
+        let engine = TransferStrategyEngine::probe(source_device, directory.path());
+        engine.force_strategy(source_device, source_device, strategy);
+        let (sender, mut receiver) = mpsc::unbounded_channel::<CopyProgress>();
+        let midway = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let seen = Arc::clone(&midway);
+        let listener = tokio::spawn(async move {
+            while let Some(event) = receiver.recv().await {
+                if event.bytes_done > 0 && event.bytes_done < event.bytes_total {
+                    seen.store(true, std::sync::atomic::Ordering::SeqCst);
+                }
+            }
+        });
+        let mut controls = running_controls();
+
+        let outcome = copy_regular_file_payload(RegularFilePayloadCopy {
+            source: &source_path,
+            target: &directory.path().join(format!("target-{strategy:?}")),
+            source_device,
+            bytes_total: total,
+            engine: &engine,
+            controls: &mut controls,
+            progress: Some(&sender),
+        })
+        .await
+        .unwrap();
+        let seen_before_done = midway.load(std::sync::atomic::Ordering::SeqCst);
+        drop(sender);
+        listener.await.unwrap();
+
+        assert_eq!(outcome.strategy, strategy);
+        assert!(seen_before_done, "{strategy:?}");
+    }
 }

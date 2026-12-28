@@ -235,8 +235,8 @@ pub(crate) enum SessionMessage {
         /// `Ok(None)`：只读缓存的预览档位请求没命中。
         outcome: Result<Option<CachedThumbnail>, ThumbnailLoadFailed>,
     },
-    /// 侧边栏数据回填（窗口打开时一次性读取）。
-    SidebarDataLoaded(Box<super::sidebar::PickerSidebarData>),
+    /// 侧边栏一个来源的数据回来了（窗口打开时各来源分开读）。
+    SidebarPartLoaded(Box<super::sidebar::SidebarPart>),
     /// 点击位置/收藏行：导航到对应目录。
     SidebarLocationPressed {
         path: std::path::PathBuf,
@@ -247,8 +247,13 @@ pub(crate) enum SessionMessage {
     SidebarSmartFolderPressed {
         query: String,
     },
+    /// 标签行：带着这一支标签的。
     SidebarTagPressed {
-        tag: file_core::Tag,
+        filter: file_search::TagFilter,
+    },
+    /// 标签行右边的箭头：展开或收起它的下层（`TagTreeRow::key`）。
+    SidebarTagFoldToggled {
+        key: String,
     },
     SidebarDevicePressed {
         id: desktop_linux::StorageDeviceId,

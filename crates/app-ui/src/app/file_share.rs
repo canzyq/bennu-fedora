@@ -269,7 +269,7 @@ fn qr_image_handle(url: &str) -> image::Handle {
     image::Handle::from_rgba(img.edge, img.edge, img.rgba)
 }
 
-fn file_share_window_settings() -> window::Settings {
+fn file_share_window_settings(icon: Option<window::Icon>) -> window::Settings {
     let mut settings = window::Settings {
         size: Size::new(DEFAULT_WIDTH, DEFAULT_HEIGHT + HEADER_BAR_HEIGHT),
         min_size: Some(Size::new(MIN_WIDTH, MIN_HEIGHT + HEADER_BAR_HEIGHT)),
@@ -278,7 +278,7 @@ fn file_share_window_settings() -> window::Settings {
         ..window::Settings::default()
     };
     settings.platform_specific.application_id = FILE_SHARE_WINDOW_APP_ID.to_owned();
-    settings.icon = crate::app_icon::startup_window_icon();
+    settings.icon = icon;
     settings
 }
 
@@ -353,7 +353,10 @@ impl FileBrowser {
             self.focused_window = window;
             return window::gain_focus(window);
         }
-        let (window, command) = open_child_window(self.main_window, file_share_window_settings());
+        let (window, command) = open_child_window(
+            self.main_window,
+            file_share_window_settings(self.window_icon()),
+        );
         self.file_share_window = Some(window);
         self.focused_window = window;
         command.discard()

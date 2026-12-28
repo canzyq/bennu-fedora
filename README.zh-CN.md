@@ -3,6 +3,7 @@
 [![AUR](https://img.shields.io/aur/version/bennu-bin)](https://aur.archlinux.org/packages/bennu-bin)
 [![License](https://img.shields.io/github/license/nsjsv/Bennu)](LICENSE)
 [![Telegram](https://img.shields.io/badge/Telegram-群聊-26A5E4?logo=telegram&logoColor=white)](https://t.me/bennu_chat)
+[![爱发电](https://img.shields.io/badge/爱发电-支持作者-946CE6)](https://afdian.com/a/bennu)
 
 [English](README.md) | 简体中文
 
@@ -37,7 +38,7 @@
 ## 功能亮点
 
 - **多栏浏览，也保留熟悉的列表视图。** 沿目录层级逐栏展开，或切换到更适合扫描和排序的列表视图。标签页与分屏面板可以同时处理多个位置。右侧停靠栏放着信息、任务、快捷操作、文件夹树和内置终端。
-- **搜索范围由你决定。** 可以递归搜索当前目录、Home 或所有已索引位置，也可以在设置中加入自定义索引目录，还能按标签、类型、大小筛选。索引在后台以最低优先级运行。后台服务不可用时，当前目录搜索仍会回退到本地扫描。
+- **搜索范围由你决定。** 可以递归搜索当前目录、Home 或所有已索引位置，也可以在设置中加入自定义索引目录，还能按标签、类型、大小筛选。索引在后台以最低优先级运行。不在索引里的文件夹，以及后台服务不可用时的任何文件夹，都会当场扫描。
 - **先看一眼，不必每次都打开应用。** 可预览文本、Markdown、CSV 表格、目录树、压缩包、字体、PDF、Office 文档、图片（含 AVIF、HEIC、JPEG XL、相机 RAW）、音频和视频，音视频可以调倍速。部分格式需要安装可选依赖。
 - **打开陌生文件也放心。** 图片等文件在一个锁死的独立进程里解码；ffmpeg、poppler、LibreOffice、7z、git 这些外部工具只能碰到要处理的文件，也不能联网。
 - **复制移动靠得住。** 多个任务同时跑，先写临时文件再改名，目标盘空间不够时开始前就停下。任务可以暂停、取消、失败后重试；关掉窗口也会在后台做完再通知你。
@@ -115,6 +116,7 @@ bennu
 | `bennu ~/Downloads ~/Documents`| 按顺序在同一窗格中打开多个标签|
 | `bennu report.pdf notes.txt`| 打开文件所在目录并选中对应文件|
 | `bennu --new-window .`| 不管“启动行为”设置，另开一个窗口|
+| `bennu --select ~/Downloads`| 在上一级里选中这个文件夹，不打开它（别的程序「在文件夹中显示」就是这样）|
 | `bennu --box`| 打开超级输入框（已经开着时在现有窗口里打开）|
 | `bennu --show` / `--hide` / `--toggle`| 呼出窗口（没开就启动）/ 关掉窗口 / 窗口在前台就关、否则呼出。给快捷键绑定用|
 
@@ -145,7 +147,7 @@ bennu --version
 
 ```bash
 sudo pacman -S --needed base-devel git rust cargo pkgconf \
-  acl alsa-lib dav1d fontconfig glib2 libjpeg-turbo libnotify libxkbcommon wayland wl-clipboard xdg-utils
+  acl alsa-lib dav1d fontconfig glib2 libjpeg-turbo libnotify libxkbcommon wayland xdg-utils
 ```
 
 克隆仓库，构建并运行：
@@ -217,6 +219,10 @@ Windows、macOS 和 X11 不保证可用。
 ```
 
 只用 AI 做少量解释、资料查询或辅助排查时，不需要添加该标识。
+
+## 支持项目
+
+Bennu 免费开源。如果它帮到了你，可以在[爱发电](https://afdian.com/a/bennu)支持一下。
 
 ## 许可证
 

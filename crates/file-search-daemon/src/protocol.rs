@@ -17,8 +17,9 @@ use tokio::task::JoinSet;
 use crate::database::SearchDatabase;
 use crate::error::{SearchError, SearchResult};
 use crate::model::{
-    IndexStatus, IndexedQueryAvailability, SearchPathConfigurationStatus, SearchProviderFailure,
-    SearchQuery, SearchServicePhase, SearchServiceRequest, SearchServiceStatus,
+    BusiestDirectories, IndexStatus, IndexedQueryAvailability, SearchPathConfigurationStatus,
+    SearchProviderFailure, SearchQuery, SearchServicePhase, SearchServiceRequest,
+    SearchServiceStatus,
 };
 use crate::query_state::QueryState;
 use crate::recent_files::RecentFiles;
@@ -257,6 +258,12 @@ pub trait SearchSocketService: Send + Sync + 'static {
 
     fn open_query_reader(&self) -> Result<SearchDatabase, SearchProviderFailure>;
 
+    /// 目录范围的查询能不能由索引回答（见 `SearchIndexConfig::indexes_directory`）。答不了的回
+    /// `ScopeNotIndexed`，客户端改去当场遍历。没有搜索位置配置的服务（测试替身）库里有什么都算数。
+    fn indexes_directory(&self, _directory: &Path) -> bool {
+        true
+    }
+
     /// 已知标签的订阅；索引还没打开时没有，客户端过一会儿重连。
     fn known_tags(&self) -> Option<tokio::sync::watch::Receiver<KnownTags>> {
         None
@@ -265,6 +272,12 @@ pub trait SearchSocketService: Send + Sync + 'static {
     /// 客户端刚改了这些路径：不等监听的静默和退避，马上排进维护（见
     /// `SearchServiceRequest::PathsChanged`）。维护没在跑时不用管，下次启动的全量检查会看到。
     fn observe_changed_paths(&self, _paths: Vec<PathBuf>) {}
+
+    /// 服务这次启动以来变化最多的文件夹（见 `SearchServiceRequest::BusiestDirectories`）。
+    /// 没有维护核心时（索引还没打开、测试替身）什么都没记。
+    fn busiest_directories(&self) -> BusiestDirectories {
+        nothing_counted_yet()
+    }
 
     fn path_configuration(
         &self,
@@ -573,6 +586,16 @@ async fn read_service_request_before(
     match tokio::time::timeout(idle_timeout, read_service_request(reader)).await {
         Ok(request) => request.map(Some),
         Err(_) => Ok(None),
+    }
+}
+
+/// 还没开始记：从现在算起，一个都没有。
+pub(crate) fn nothing_counted_yet() -> BusiestDirectories {
+    BusiestDirectories {
+        since_unix_seconds: std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |now| now.as_secs()),
+        directories: Vec::new(),
     }
 }
 

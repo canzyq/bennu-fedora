@@ -4,6 +4,7 @@ use std::path::PathBuf;
 use desktop_linux::{DesktopActivationEvent, LocalWorkspaceRequest};
 use iced::{window, Task};
 
+use super::startup::StartupLocation;
 use super::FileBrowser;
 use crate::model::{BrowserTab, FilePropertiesTargetSet, Message};
 
@@ -29,6 +30,12 @@ enum DesktopTabPlacement {
 }
 
 impl FileBrowser {
+    /// 启动位置摆上之前，请求留在激活通道里按到达顺序排队：先合并进窗口的标签会被随后摆上的
+    /// 启动位置整个换掉（没带路径启动、路径随后经总线送到时就是这样）。
+    pub(super) fn accepts_desktop_requests(&self) -> bool {
+        self.startup_location == StartupLocation::Shown
+    }
+
     pub(super) fn accept_desktop_activation(
         &mut self,
         event: DesktopActivationEvent,
@@ -227,6 +234,7 @@ impl FileBrowser {
         } else {
             self.select_tab(first_target_tab_id)
         };
+        self.reveal_selection_once_listed();
 
         Task::batch([
             prepare_workspace_merge,
@@ -502,5 +510,42 @@ mod tests {
         let _task =
             browser.accept_desktop_activation(DesktopActivationEvent::ShownFoldersRequested(reply));
         assert_eq!(receiver.try_recv().unwrap(), Vec::<PathBuf>::new());
+    }
+
+    /// 交进来的选中（ShowItems、命令行）列表到了就滚到它：标签本来就开着这个文件夹、新开标签都一样。
+    #[tokio::test]
+    async fn a_shown_item_is_scrolled_to_once_its_folder_is_listed() {
+        let root = TempDir::new().expect("create root");
+        for index in 0..100 {
+            fs::write(root.path().join(format!("{index:03}.txt")), b"").expect("write file");
+        }
+        let last = root.path().join("099.txt");
+        for current in [root.path().to_path_buf(), root.path().join("elsewhere")] {
+            let workspace = LocalWorkspaceRequest::from_cli_paths(vec![last.clone()])
+                .expect("classify workspace");
+            let (mut browser, _) = FileBrowser::new(crate::config::default_user_config());
+            browser.pane_mut().tabs = vec![BrowserTab::directory(0, current.clone())];
+            browser.pane_mut().active_tab_id = 0;
+            browser.next_tab_id = 1;
+
+            drop(browser.merge_desktop_workspace(workspace));
+
+            assert_eq!(
+                browser.pending_selection_reveal,
+                Some((browser.active_pane_id(), last.clone())),
+                "{current:?}"
+            );
+            let request = browser.next_directory_load_request(root.path().to_path_buf());
+            let scan = file_core::scan_directory(
+                root.path(),
+                browser.listing_options(browser.active_pane_id()),
+            )
+            .await
+            .expect("scan folder");
+            drop(browser.accept_complete_directory_fixture(request, scan));
+
+            assert_eq!(browser.pending_selection_reveal, None, "{current:?}");
+            assert_eq!(browser.tab().selected.as_deref(), Some(last.as_path()));
+        }
     }
 }

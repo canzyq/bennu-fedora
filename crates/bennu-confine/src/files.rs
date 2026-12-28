@@ -52,8 +52,6 @@ pub(crate) enum TmpAccess {
     None,
     /// /tmp、运行目录换成了它自己的空内存盘（`private_dirs`，这里是换掉的目录）：读写都行。
     Private(Vec<PathBuf>),
-    /// 进不了私有 /tmp 时退一步：真正的 /tmp 里只许建 socket。
-    SocketsOnly,
 }
 
 pub(crate) fn restrict(invocation: &Invocation, tmp: TmpAccess) -> Result<(), RulesetError> {
@@ -83,9 +81,6 @@ pub(crate) fn restrict(invocation: &Invocation, tmp: TmpAccess) -> Result<(), Ru
         TmpAccess::None => ruleset,
         TmpAccess::Private(hidden) => {
             ruleset.add_rules(path_beneath_rules(hidden, read_write & !AccessFs::Execute))?
-        }
-        TmpAccess::SocketsOnly => {
-            ruleset.add_rules(path_beneath_rules(["/tmp"], AccessFs::MakeSock))?
         }
     };
     if invocation.gpu {

@@ -6,9 +6,9 @@ use bennu_theme::scroll_report::ScrollMotion;
 use bennu_theme::{AppearanceMode, ColorSchemePreset, MatugenColors, ThemeMode};
 use desktop_linux::{
     DesktopActivationEvent, DesktopClipboardContent, FileClipboardOperation, StorageDeviceId,
-    StorageDeviceSnapshot, TerminalChoice, WaylandDndFileDrop, WaylandDndWindowHandle,
-    WaylandFileDragIcon, WaylandFileDragSourceEvent, WaylandFileDropTargetEvent,
-    WaylandFileDropTargetSessionId,
+    StorageDeviceSnapshot, TerminalChoice, WaylandDndFileDrop, WaylandFileDragIcon,
+    WaylandFileDragSourceEvent, WaylandFileDropTargetEvent, WaylandFileDropTargetSessionId,
+    WaylandWindowHandle,
 };
 use file_core::{
     DirectoryDiscoveryBatch, DirectoryEntry, DirectoryMetadataResolution, FileKind,
@@ -69,6 +69,8 @@ pub(crate) use directory_listing::{
     ListingResortRequest, ListingSource, PrebuiltDirectoryDiscovery, ResortReason,
 };
 mod path_migration;
+mod tab_strip;
+pub(crate) use tab_strip::TabStripScroll;
 mod split_layout;
 pub(crate) use split_layout::{SPLIT_DIVIDER_WIDTH, SPLIT_PORTION_TOTAL};
 mod trash;
@@ -103,6 +105,8 @@ pub(crate) use list_directory_summary::{
     FolderSummaries, ListDirectorySizeDisplayMode, ListDirectorySummary, ListDirectorySummaryCache,
     ListDirectorySummaryLoadRequest, RecursiveTotalSize,
 };
+mod clipboard_batch;
+pub(crate) use clipboard_batch::ClipboardBatch;
 mod file_entry_content_modifier;
 pub(crate) use file_entry_content_modifier::FileEntryContentModifier;
 mod advanced_new_folder;
@@ -218,13 +222,13 @@ mod x11_dnd;
 pub(crate) use x11_dnd::X11DndMessage;
 mod drag;
 pub(crate) use drag::{
-    BreadcrumbDropTargetBounds, DirectoryFileDragTargetBounds, FileDragBlockedDirectoryBounds,
-    FileDragDropIntent, FileDragHitTestBounds, FileDragNativeDndState, FileDragPhase,
-    FileDragPreviewEntry, FileDragSpringHover, FileDragSpringSource, FileDragState,
-    FileDragStationaryAction, FileDropEntryTargetBounds, FileDropHitTestBounds,
-    LastActivationClick, PaneDragPointerPress, PaneDragState, PaneDropTarget,
-    SidebarBookmarkDragState, SidebarBookmarkDropSlot, SidebarFileDragTargetBounds, TabDragMode,
-    TabDragState, TabSplitTarget,
+    BlankArea, BreadcrumbDropTargetBounds, DirectoryFileDragTargetBounds,
+    FileDragBlockedDirectoryBounds, FileDragDropIntent, FileDragHitTestBounds,
+    FileDragNativeDndState, FileDragPhase, FileDragPreviewEntry, FileDragSpringHover,
+    FileDragSpringSource, FileDragState, FileDragStationaryAction, FileDropEntryTargetBounds,
+    FileDropHitTestBounds, LastPointerPress, PaneDragPointerPress, PaneDragState, PaneDropTarget,
+    PressSpot, SidebarBookmarkDragState, SidebarBookmarkDropSlot, SidebarFileDragTargetBounds,
+    TabDragMode, TabDragState, TabSplitTarget,
 };
 pub(crate) use drag::{DraggedPaths, FileDragSources};
 
@@ -232,6 +236,7 @@ pub(crate) use drag::{DraggedPaths, FileDragSources};
 pub(crate) enum ScrollbarRegion {
     Sidebar,
     AddressBar(BrowserPaneId),
+    TabStrip(BrowserPaneId),
     PaneList(BrowserPaneId),
     PaneIcons(BrowserPaneId),
     ColumnBrowser(BrowserPaneId),
@@ -401,7 +406,7 @@ pub(crate) enum Message {
     FileOperationRetryRequested(u64),
     FileOperationClearRequested(u64),
     FileOperationClearFinishedRequested,
-    ThumbnailBatchLoaded(Vec<ThumbnailLoadOutcome>),
+    ThumbnailLoaded(ThumbnailLoadOutcome),
     Tags(crate::app::tags::TagMessage),
     /// 刚读完的一批显示着的条目里有带标签、文件夹样式的（已写进条目里）：界面要重画。
     EntryAttributesFound,
@@ -409,7 +414,6 @@ pub(crate) enum Message {
     FolderStylesRead(Vec<(std::path::PathBuf, file_core::FolderStyle)>),
     GitStatus(crate::app::git_status::GitStatusMessage),
     IconGridDirectoryToggled(BrowserPaneId, IconGridExpansionAnchor),
-    IconGridPanelPressed(BrowserPaneId, PathBuf),
     ListDirectoryToggled(BrowserPaneId, PathBuf),
     FlatEntryClicked(BrowserPaneId, PathBuf),
     ListHeaderRightClicked(BrowserPaneId),
@@ -431,9 +435,7 @@ pub(crate) enum Message {
         Result<ListDirectorySummary, String>,
     ),
     ColumnEntryClicked(BrowserPaneId, PathBuf),
-    ColumnBlankClicked(BrowserPaneId, PathBuf),
     ColumnBlankRightClicked(BrowserPaneId, PathBuf),
-    ColumnPlaceholderPressed(BrowserPaneId),
     EntryReleased(BrowserPaneId, PathBuf),
     EntryRightClicked(BrowserPaneId, PathBuf),
     EntryHovered(BrowserPaneId, PathBuf),
@@ -445,7 +447,7 @@ pub(crate) enum Message {
     DropTargetHovered(BrowserPaneId, PathBuf),
     DropTargetHoverCleared(BrowserPaneId, PathBuf),
     DropTargetReleased(BrowserPaneId, PathBuf),
-    BlankAreaPressed(BrowserPaneId),
+    BlankPressed(BrowserPaneId, BlankArea),
     BlankAreaRightClicked(BrowserPaneId, PathBuf),
     TrashBlankAreaRightClicked(BrowserPaneId),
     SidebarHovered(PathBuf),
@@ -647,6 +649,9 @@ pub(crate) enum Message {
     SearchPathDirectoryChooserPressed(SearchPathEntryKind),
     SearchPathDirectoryChosen(SearchPathEntryKind, Result<Option<PathBuf>, String>),
     SearchPathEntryRemoved(SearchPathEntryKind, PathBuf),
+    BusiestDirectoriesLoaded(Result<file_search::BusiestDirectories, String>),
+    /// 索引页「变化最多的文件夹」里点了排除。
+    BusyFolderExcluded(PathBuf),
     SearchPathConfigurationRetryPressed,
     SearchServiceRestartRequested,
     SearchServiceForceRestartPressed,
@@ -706,6 +711,7 @@ pub(crate) enum Message {
     HandPointerOnControlsToggled,
     VisibleColumnCountSelected(usize),
     ColumnWidthAdjustModeSelected(crate::config::ColumnWidthAdjustMode),
+    BlankDoubleClickSelected(crate::config::BlankDoubleClick),
     NetworkListThumbnailDownloadsToggled,
     SearchContentIndexingToggled,
     PreviewSizeLimitInputChanged(usize, String),
@@ -767,7 +773,13 @@ pub(crate) enum Message {
     OpenTrashInNewTab(BrowserPaneId),
     TabPressed(BrowserPaneId, usize),
     TabCloseRequested(BrowserPaneId, usize),
-    TabDragEntered(BrowserPaneId, usize),
+    /// 指针进了标签：拖着标签时换位置，平时记下悬停（没选中的标签悬停才出 ×）。
+    TabPointerEntered(BrowserPaneId, usize),
+    TabPointerLeft(BrowserPaneId, usize),
+    /// 在标签条上竖着滚滚轮：切到左边 / 右边的标签页（横着滑是滚动标签条）。
+    TabStripWheeled(BrowserPaneId, iced::mouse::ScrollDelta),
+    /// 标签条滚动区报上来的位置（标签放不下、能滚的时候）。
+    TabStripScrolled(BrowserPaneId, TabStripScroll),
     TabDragFinished,
     TabFileDropEntered(FileDragGestureId, TabFileDropTarget),
     TabFileDropExited(FileDragGestureId, TabFileDropTarget),
@@ -816,10 +828,8 @@ pub(crate) enum Message {
     NewFolderFromSelection,
     CopyPathSelected,
     CreateSymlinkSelected,
-    PathTextCopied(Result<(), String>),
     MoveSelected,
     PastePending,
-    FileClipboardWriteFinished(Result<(), String>),
     DesktopClipboardReadFinished {
         paste_target: LandingFolder,
         fallback_operation: Option<PendingOperation>,
@@ -828,7 +838,7 @@ pub(crate) enum Message {
     ClipboardFileCreated(Result<PathBuf, String>),
     DesktopActivationReceived(DesktopActivationEvent),
     DesktopActivationRuntimeFailed(String),
-    WaylandDndWindowHandleLoaded(Result<Option<WaylandDndWindowHandle>, String>),
+    WaylandWindowHandleLoaded(Result<Option<WaylandWindowHandle>, String>),
     WaylandFilesDropped(WaylandDndFileDrop),
     WaylandFileDropFailed(WaylandFileDropTargetSessionId, String),
     WaylandFileDragSourceEvent(WaylandFileDragSourceEvent),

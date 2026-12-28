@@ -15,6 +15,8 @@ pub mod find_query;
 mod hit_entry;
 mod index_files;
 mod index_switch;
+#[cfg(test)]
+mod index_coverage_tests;
 pub use file_core::mime;
 pub mod model;
 pub mod path_encoding;
@@ -29,9 +31,7 @@ pub use config::{
     SearchPathPreferences, VersionedSearchPathPreferences,
 };
 pub use error::{SearchError, SearchResult};
-pub use fallback::{
-    search_directory_fallback, DirectoryFallbackCompletion, DirectoryFallbackLimits,
-};
+pub use fallback::search_directory_fallback;
 pub use index_files::{
     existing_search_index_files, remove_search_index, search_index_database_in, search_index_files,
 };
@@ -39,22 +39,22 @@ pub use index_switch::{
     search_index_enabled_in, SEARCH_INDEX_ENABLED_BY_DEFAULT, SEARCH_INDEX_ENABLED_KEY,
 };
 pub use model::{
-    daemon_build_id, normalize_extension_tokens, normalize_size_range, ExtractorCapability,
-    FilterInputError, IndexHealth, IndexPhase, IndexStatus, IndexedQueryAvailability, MatchSource,
-    MimePattern, SearchCursor, SearchEntryTypeRule, SearchFileKind, SearchFilters, SearchHit,
-    SearchMatchMode, SearchOrder, SearchPathConfigurationPhase, SearchPathConfigurationStatus,
-    SearchProviderFailure, SearchQuery, SearchResultBatch, SearchRootAvailability,
-    SearchRootStatus, SearchScope, SearchServiceEvent, SearchServicePhase, SearchServiceRequest,
-    SearchServiceStatus, SearchSortDirection, SearchSortField, SearchTextScope, SizeRange,
-    TagFilter, TimeRange, MAX_EXTENSION_TOKEN_BYTES, MAX_QUERY_EXTENSIONS, MAX_QUERY_RESULTS,
-    PROTOCOL_VERSION,
+    daemon_build_id, normalize_extension_tokens, normalize_size_range, BusiestDirectories,
+    BusyDirectory, ExtractorCapability, FilterInputError, IndexHealth, IndexPhase, IndexStatus,
+    IndexedQueryAvailability, MatchSource, MimePattern, SearchCursor, SearchEntryTypeRule,
+    SearchFileKind, SearchFilters, SearchHit, SearchMatchMode, SearchOrder,
+    SearchPathConfigurationPhase, SearchPathConfigurationStatus, SearchProviderFailure,
+    SearchQuery, SearchResultBatch, SearchRootAvailability, SearchRootStatus, SearchScope,
+    SearchServiceEvent, SearchServicePhase, SearchServiceRequest, SearchServiceStatus,
+    SearchSortDirection, SearchSortField, SearchTextScope, SizeRange, TagFilter, TimeRange,
+    MAX_EXTENSION_TOKEN_BYTES, MAX_QUERY_EXTENSIONS, MAX_QUERY_RESULTS, PROTOCOL_VERSION,
 };
 pub use protocol::{
-    configure_path_preferences_via_socket, default_socket_path, path_configuration_via_socket,
-    read_service_event, read_service_request, report_changed_paths_via_socket, search_via_socket,
-    search_via_socket_with_cancellation, shutdown_connected_service, shutdown_via_socket,
-    status_via_socket, version_via_socket, write_service_event, write_service_request,
-    KnownTagsWatch,
+    busiest_directories_via_socket, configure_path_preferences_via_socket, default_socket_path,
+    path_configuration_via_socket, read_service_event, read_service_request,
+    report_changed_paths_via_socket, search_via_socket, search_via_socket_with_cancellation,
+    shutdown_connected_service, shutdown_via_socket, status_via_socket, version_via_socket,
+    write_service_event, write_service_request, KnownTagsWatch,
 };
 pub use runtime_identity::{SearchRuntimeIdentity, SEARCH_RUNTIME_IDENTITY_ENV};
 pub use search_path_store::{load_search_path_preferences, search_path_file_in};

@@ -1,7 +1,8 @@
 use std::path::{Path, PathBuf};
 
 use desktop_linux::{
-    ClipboardImage, DesktopClipboardContent, FileClipboardOperation, FileClipboardSelection,
+    write_desktop_clipboard_text, write_file_clipboard, ClipboardImage, DesktopClipboardContent,
+    FileClipboardError, FileClipboardOperation, FileClipboardSelection,
 };
 use file_core::{entry_name_with_suffix, TransferConflictStrategy};
 use iced::Task;
@@ -9,13 +10,11 @@ use iced::Task;
 use crate::app::global_error::GlobalErrorSource;
 use crate::app::paths::{self, PasteTargetMode};
 use crate::app::FileBrowser;
-use crate::commands::{
-    create_clipboard_file_command, read_desktop_clipboard_command, write_file_clipboard_command,
-};
+use crate::commands::{create_clipboard_file_command, read_desktop_clipboard_command};
 use crate::model::{
-    BrowserLocation, BrowserViewMode, ContextMenuState, DestructiveActionConfirmation,
-    FileDropPrompt, LandingFolder, Message, PendingOperation, TransferConflictMode,
-    TransferSources,
+    BrowserLocation, BrowserViewMode, ClipboardBatch, ContextMenuState,
+    DestructiveActionConfirmation, FileDropPrompt, LandingFolder, Message, PendingOperation,
+    TransferConflictMode, TransferSources,
 };
 use desktop_linux::FileAccess;
 use file_operations::{
@@ -33,14 +32,18 @@ impl FileBrowser {
             return Task::none();
         }
         let access = self.tab_access();
-        self.pending_operation = Some(PendingOperation::Copy(TransferSources {
-            paths: paths.clone(),
+        self.clipboard_batch = Some(ClipboardBatch::new(PendingOperation::Copy(
+            TransferSources {
+                paths: paths.clone(),
+                access,
+            },
+        )));
+        self.write_clipboard_files(&FileClipboardSelection::new(
+            FileClipboardOperation::Copy,
+            paths,
             access,
-        }));
-        write_file_clipboard_command(
-            FileClipboardSelection::new(FileClipboardOperation::Copy, paths, access),
-            self.wayland_clipboard_controller(),
-        )
+        ));
+        Task::none()
     }
 
     pub(in crate::app) fn move_selected(&mut self) -> Task<Message> {
@@ -53,14 +56,18 @@ impl FileBrowser {
             return Task::none();
         }
         let access = self.tab_access();
-        self.pending_operation = Some(PendingOperation::Move(TransferSources {
-            paths: paths.clone(),
+        self.clipboard_batch = Some(ClipboardBatch::new(PendingOperation::Move(
+            TransferSources {
+                paths: paths.clone(),
+                access,
+            },
+        )));
+        self.write_clipboard_files(&FileClipboardSelection::new(
+            FileClipboardOperation::Move,
+            paths,
             access,
-        }));
-        write_file_clipboard_command(
-            FileClipboardSelection::new(FileClipboardOperation::Move, paths, access),
-            self.wayland_clipboard_controller(),
-        )
+        ));
+        Task::none()
     }
 
     /// 活动标签里的东西以什么身份读写：以管理员身份看着的文件夹里的经 admin 后端。
@@ -370,22 +377,38 @@ impl FileBrowser {
         let Some(paste_target) = paste_target else {
             return Task::none();
         };
-        read_desktop_clipboard_command(
-            paste_target,
-            self.pending_operation.clone(),
-            self.wayland_clipboard_controller(),
-        )
+        let batch = self
+            .clipboard_batch
+            .as_ref()
+            .map(|batch| batch.operation().clone());
+        read_desktop_clipboard_command(self.desktop_clipboard().cloned(), paste_target, batch)
     }
 
-    pub(in crate::app) fn accept_file_clipboard_write(
-        &mut self,
-        result: Result<(), String>,
-    ) -> Task<Message> {
-        match result {
+    fn write_clipboard_files(&mut self, selection: &FileClipboardSelection) {
+        let written = match self.desktop_clipboard() {
+            Some(clipboard) => write_file_clipboard(clipboard, selection),
+            None => Err(FileClipboardError::Unavailable),
+        };
+        self.report_clipboard_write(written);
+    }
+
+    /// 复制路径、校验值这类纯文字。
+    pub(in crate::app) fn write_clipboard_text(&mut self, text: String) {
+        let written = match self.desktop_clipboard() {
+            Some(clipboard) => write_desktop_clipboard_text(clipboard, text),
+            None => Err(FileClipboardError::Unavailable),
+        };
+        self.report_clipboard_write(written);
+    }
+
+    /// 放成了撤掉上次没放成的提示，没放成显示出来。
+    fn report_clipboard_write(&mut self, written: Result<(), FileClipboardError>) {
+        match written {
             Ok(()) => self.retract_global_error(GlobalErrorSource::ClipboardWrite),
-            Err(error) => self.show_global_error_from(GlobalErrorSource::ClipboardWrite, error),
+            Err(error) => {
+                self.show_global_error_from(GlobalErrorSource::ClipboardWrite, error.to_string())
+            }
         }
-        Task::none()
     }
 
     pub(in crate::app) fn accept_desktop_clipboard_paste(
@@ -551,7 +574,7 @@ impl FileBrowser {
             return Task::none();
         };
         if consumes_cut {
-            self.pending_operation = None;
+            self.clipboard_batch = None;
         }
         landing
     }
@@ -694,9 +717,10 @@ pub(in crate::app) fn gather_sources_in_directory(
 /// 归档文件本身(BrowsingRoot)作为源就是磁盘上的文件，复制/移动的是包本体，
 /// 不是包里的内容。拖拽落地(drag.rs)复用同一拆分，不在拖拽侧复刻判定。
 pub(super) fn split_archive_member_sources(sources: Vec<PathBuf>) -> (Vec<PathBuf>, Vec<PathBuf>) {
-    sources.into_iter().partition(|source| {
-        file_core::archive_path_identity(source) == file_core::ArchivePathIdentity::InsideArchive
-    })
+    let mut membership = file_core::ArchiveMembership::default();
+    sources
+        .into_iter()
+        .partition(|source| membership.is_inside(source))
 }
 
 /// 粘贴移动的目标计算:与拖拽落地共用同一空操作不变量(源等于落点、

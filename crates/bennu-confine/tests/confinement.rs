@@ -2,6 +2,7 @@
 //! 要内核有 landlock（5.13 起；抽象 socket、信号 6.12 起）：这些测试在没有的内核上会失败，不跳过。
 
 use std::io::Read;
+use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Command, Output};
 
@@ -49,6 +50,28 @@ fn the_tool_gets_its_arguments_and_output_passes_through() {
         .unwrap();
     assert!(output.status.success());
     assert_eq!(output.stdout, b"--read ok\n");
+}
+
+#[test]
+fn only_file_tools_have_zero_core_limits() {
+    use rustix::process::{getrlimit, Resource};
+    use tool_confinement::{file_operation_command, std_command, ToolAccess};
+
+    let before = getrlimit(Resource::Core);
+    for mut command in [
+        std_command("cat", &ToolAccess::system_only()),
+        file_operation_command("cat").into_std(),
+    ] {
+        let output = command.arg("/proc/self/limits").output().unwrap();
+        assert_allowed(&output);
+        let reported = String::from_utf8(output.stdout).unwrap();
+        let core = reported
+            .lines()
+            .find_map(|line| line.strip_prefix("Max core file size"))
+            .unwrap();
+        assert!(core.split_whitespace().eq(["0", "0", "bytes"]), "{core}");
+    }
+    assert_eq!(getrlimit(Resource::Core), before);
 }
 
 #[test]
@@ -216,6 +239,119 @@ fn a_private_tmp_hides_the_real_one_and_keeps_the_given_paths() {
     assert!(output.exists(), "the workspace is the real one");
     assert_allowed(&confined(&flags, &["read", document.to_str().unwrap()]));
     assert_denied(&confined(&flags, &["write", document.to_str().unwrap()]));
+}
+
+/// 发行版的 /tmp、运行目录是带 nosuid、nodev（有的还有 noexec）的 tmpfs，这些标志进了工具的用户命名空间就被内核
+/// 锁住。在这样的 /tmp 下私有 /tmp 照样建得起来（往 /tmp 写得进），交给它读的文档读得到、改不了。
+#[test]
+fn a_private_tmp_works_over_a_nosuid_nodev_noexec_tmp() {
+    let under_locked_tmp = |probe: &[&str]| {
+        Command::new("unshare")
+            .args(["--user", "--map-root-user", "--mount", "sh", "-c"])
+            .arg(
+                "mount -t tmpfs -o nosuid,nodev,noexec tmpfs /tmp \
+                 && echo document > /tmp/report.docx && exec \"$@\"",
+            )
+            .args([
+                "sh",
+                LAUNCHER,
+                "--private-dirs",
+                "--read",
+                "/tmp/report.docx",
+            ])
+            .arg("--")
+            .arg(PROBE)
+            .args(probe)
+            .output()
+            .unwrap()
+    };
+
+    assert_allowed(&under_locked_tmp(&["write", "/tmp/scratch"]));
+    assert_allowed(&under_locked_tmp(&["read", "/tmp/report.docx"]));
+    assert_denied(&under_locked_tmp(&["write", "/tmp/report.docx"]));
+}
+
+/// 系统不让建用户命名空间时不起要私有 /tmp 的工具：退到真正的 /tmp 里，LibreOffice 要能删东西才转得成，等于能删
+/// 用户自己放在 /tmp 下的文件（B-034，用户 2026-12-19 定不起）。
+#[test]
+fn without_user_namespaces_a_tool_that_needs_a_private_tmp_is_not_started() {
+    let pipe = format!("/tmp/bennu-pipe-test-{}", std::process::id());
+
+    let output = launched_refusing(libc::SYS_unshare)
+        .args(["--unix-sockets", "--private-dirs", "--", PROBE, "pipe"])
+        .arg(&pipe)
+        .output()
+        .unwrap();
+
+    assert_eq!(
+        output.status.code(),
+        Some(tool_confinement::exit::PRIVATE_DIRS_REFUSED)
+    );
+    assert!(!Path::new(&pipe).exists());
+}
+
+/// 有的系统让建用户命名空间、进去以后却不给权限（这里让改挂载传播时失败）。启动器在 fork 出的子进程里先试，
+/// 当成不让建，自己没进建了一半的命名空间，也就不是安装出错（126）。
+#[test]
+fn a_namespace_refused_after_it_was_created_counts_as_refused() {
+    let own_namespace = std::fs::read_link("/proc/self/ns/user").unwrap();
+    let output = launched_refusing(libc::SYS_mount)
+        .args(["--unix-sockets", "--private-dirs", "--", PROBE])
+        .arg("user-namespace-is")
+        .arg(&own_namespace)
+        .output()
+        .unwrap();
+
+    assert_eq!(
+        output.status.code(),
+        Some(tool_confinement::exit::PRIVATE_DIRS_REFUSED)
+    );
+}
+
+/// 启动器在一个让 `syscall` 回 EPERM 的 seccomp 下起：模拟不让建用户命名空间的系统。
+fn launched_refusing(syscall: libc::c_long) -> Command {
+    let mut command = Command::new(LAUNCHER);
+    // SAFETY: fork 出的子进程里只做两个系统调用，不分配内存。
+    unsafe {
+        command.pre_exec(move || {
+            let statement = |code: u32, k: u32| libc::sock_filter {
+                code: code as u16,
+                jt: 0,
+                jf: 0,
+                k,
+            };
+            let mut filter = [
+                statement(libc::BPF_LD | libc::BPF_W | libc::BPF_ABS, 0),
+                libc::sock_filter {
+                    code: (libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K) as u16,
+                    jt: 0,
+                    jf: 1,
+                    k: syscall as u32,
+                },
+                statement(
+                    libc::BPF_RET | libc::BPF_K,
+                    libc::SECCOMP_RET_ERRNO | libc::EPERM as u32,
+                ),
+                statement(libc::BPF_RET | libc::BPF_K, libc::SECCOMP_RET_ALLOW),
+            ];
+            let program = libc::sock_fprog {
+                len: filter.len() as u16,
+                filter: filter.as_mut_ptr(),
+            };
+            if libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0
+                || libc::syscall(
+                    libc::SYS_seccomp,
+                    libc::SECCOMP_SET_MODE_FILTER,
+                    0,
+                    &program,
+                ) != 0
+            {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    command
 }
 
 /// 能建 unix socket 的工具（LibreOffice）连不上会话里的 socket（gpg-agent、ssh-agent、D-Bus 都在运行目录里）：

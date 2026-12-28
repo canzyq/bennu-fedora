@@ -1,25 +1,17 @@
 use std::ffi::OsString;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
-use std::process::{ExitStatus, Stdio};
 use std::string::FromUtf8Error;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
 
 use thiserror::Error;
-use tokio::process::Command;
-use wl_clipboard_rs::copy::{MimeSource, MimeType, Options as ClipboardOptions, Source};
 
-use crate::wayland_dnd::{WaylandClipboardEntry, WaylandClipboardError, WaylandDndController};
+use crate::wayland_data_device::{
+    SelectionContent, SelectionTarget, WaylandDataDevice, WaylandDataDeviceError, TEXT_MIME_TYPES,
+};
 use crate::FileAccess;
-
-/// 合成器不支持 `ext_data_control_manager_v1` / `zwlr_data_control_manager_v1`（例如 GNOME Mutter）
-/// 时记住这一事实，后续写入直接走窗口共用的 `wl_data_device_manager`，不再重复建无效连接。
-static DATA_CONTROL_UNSUPPORTED: AtomicBool = AtomicBool::new(false);
 
 pub const GNOME_COPIED_FILES_MIME: &str = "x-special/gnome-copied-files";
 pub const URI_LIST_MIME: &str = "text/uri-list";
-const PLAIN_TEXT_MIME: &str = "text/plain;charset=utf-8";
 
 const IMAGE_MIME_EXTENSIONS: [(&str, &str); 5] = [
     ("image/png", "png"),
@@ -28,16 +20,6 @@ const IMAGE_MIME_EXTENSIONS: [(&str, &str); 5] = [
     ("image/bmp", "bmp"),
     ("image/tiff", "tiff"),
 ];
-const TEXT_MIME_CANDIDATES: [&str; 5] = [
-    PLAIN_TEXT_MIME,
-    "text/plain",
-    "UTF8_STRING",
-    "TEXT",
-    "STRING",
-];
-
-const WL_PASTE: &str = "wl-paste";
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FileClipboardOperation {
     Copy,
@@ -89,37 +71,15 @@ impl ClipboardImage {
 
 #[derive(Debug, Error)]
 pub enum FileClipboardError {
-    #[error("could not start {command}: {source}")]
-    Spawn {
-        command: &'static str,
-        #[source]
-        source: std::io::Error,
-    },
-    #[error("{command} failed with status {status}")]
-    Failed {
-        command: &'static str,
-        status: ExitStatus,
-    },
-    #[error("{command} returned non-UTF-8 output: {source}")]
-    InvalidCommandOutput {
-        command: &'static str,
+    #[error("the desktop clipboard is not available")]
+    Unavailable,
+    #[error(transparent)]
+    DataDevice(#[from] WaylandDataDeviceError),
+    #[error("the clipboard's {mime} is not UTF-8 text: {source}")]
+    NotText {
+        mime: String,
         #[source]
         source: FromUtf8Error,
-    },
-    #[error("could not serve multi-MIME clipboard data: {source}")]
-    Clipboard {
-        #[source]
-        source: wl_clipboard_rs::copy::Error,
-    },
-    #[error("{source}")]
-    WaylandClipboard {
-        #[source]
-        source: WaylandClipboardError,
-    },
-    #[error("clipboard worker did not complete: {source}")]
-    Worker {
-        #[source]
-        source: tokio::task::JoinError,
     },
     #[error("clipboard payload for {mime} is invalid: {source}")]
     InvalidPayload {
@@ -141,218 +101,55 @@ pub enum FileClipboardPayloadError {
     EmptySelection,
 }
 
-pub async fn write_file_clipboard(
-    selection: FileClipboardSelection,
-) -> Result<(), FileClipboardError> {
-    write_file_clipboard_with_wayland(selection, None).await
-}
-
-pub async fn write_file_clipboard_with_wayland(
-    selection: FileClipboardSelection,
-    wayland: Option<Arc<WaylandDndController>>,
-) -> Result<(), FileClipboardError> {
-    if DATA_CONTROL_UNSUPPORTED.load(Ordering::Relaxed) {
-        if let Some(wayland) = wayland {
-            return wayland
-                .set_clipboard(file_clipboard_wayland_entries(&selection))
-                .await
-                .map_err(|source| FileClipboardError::WaylandClipboard { source });
-        }
-    }
-
-    let sources = file_clipboard_mime_sources(&selection);
-    let data_control_result =
-        tokio::task::spawn_blocking(move || ClipboardOptions::new().copy_multi(sources))
-            .await
-            .map_err(|source| FileClipboardError::Worker { source })?;
-
-    match data_control_result {
-        Ok(()) => Ok(()),
-        Err(source @ wl_clipboard_rs::copy::Error::MissingProtocol { .. }) => {
-            if let Some(wayland) = wayland {
-                DATA_CONTROL_UNSUPPORTED.store(true, Ordering::Relaxed);
-                tracing::debug!(
-                    %source,
-                    "Wayland data-control protocol unsupported; falling back to wl_data_device_manager"
-                );
-                wayland
-                    .set_clipboard(file_clipboard_wayland_entries(&selection))
-                    .await
-                    .map_err(|source| FileClipboardError::WaylandClipboard { source })
-            } else {
-                Err(FileClipboardError::Clipboard { source })
-            }
-        }
-        Err(source) => Err(FileClipboardError::Clipboard { source }),
-    }
-}
-
-/// 把纯文本写入桌面剪贴板(校验值复制等文本场景;文件复制走 write_file_clipboard)。
-pub async fn write_desktop_clipboard_text(text: String) -> Result<(), FileClipboardError> {
-    write_desktop_clipboard_text_with_wayland(text, None).await
-}
-
-pub async fn write_desktop_clipboard_text_with_wayland(
-    text: String,
-    wayland: Option<Arc<WaylandDndController>>,
-) -> Result<(), FileClipboardError> {
-    if DATA_CONTROL_UNSUPPORTED.load(Ordering::Relaxed) {
-        if let Some(wayland) = wayland {
-            return wayland
-                .set_clipboard(text_clipboard_wayland_entries(text))
-                .await
-                .map_err(|source| FileClipboardError::WaylandClipboard { source });
-        }
-    }
-
-    let bytes = text.as_bytes().to_vec();
-    let data_control_result = tokio::task::spawn_blocking(move || {
-        ClipboardOptions::new().copy(
-            Source::Bytes(bytes.into()),
-            MimeType::Specific(PLAIN_TEXT_MIME.to_owned()),
-        )
-    })
-    .await
-    .map_err(|source| FileClipboardError::Worker { source })?;
-
-    match data_control_result {
-        Ok(()) => Ok(()),
-        Err(source @ wl_clipboard_rs::copy::Error::MissingProtocol { .. }) => {
-            if let Some(wayland) = wayland {
-                DATA_CONTROL_UNSUPPORTED.store(true, Ordering::Relaxed);
-                tracing::debug!(
-                    %source,
-                    "Wayland data-control protocol unsupported; falling back to wl_data_device_manager"
-                );
-                wayland
-                    .set_clipboard(text_clipboard_wayland_entries(text))
-                    .await
-                    .map_err(|source| FileClipboardError::WaylandClipboard { source })
-            } else {
-                Err(FileClipboardError::Clipboard { source })
-            }
-        }
-        Err(source) => Err(FileClipboardError::Clipboard { source }),
-    }
-}
-
-pub(crate) fn file_clipboard_wayland_entries(
+pub fn write_file_clipboard(
+    device: &WaylandDataDevice,
     selection: &FileClipboardSelection,
-) -> Vec<WaylandClipboardEntry> {
-    let plain_bytes: Arc<[u8]> = Arc::from(serialize_plain_paths(&selection.paths).into_bytes());
-    let uri_bytes: Arc<[u8]> = Arc::from(uri_list(&selection.paths, selection.access).into_bytes());
-    let gnome_bytes: Arc<[u8]> = Arc::from(serialize_gnome_copied_files(selection).into_bytes());
-    let mut entries = Vec::with_capacity(TEXT_MIME_CANDIDATES.len() + 2);
-    for mime in TEXT_MIME_CANDIDATES {
-        entries.push(WaylandClipboardEntry {
-            mime_type: mime.to_owned(),
-            bytes: plain_bytes.clone(),
-        });
-    }
-    entries.push(WaylandClipboardEntry {
-        mime_type: URI_LIST_MIME.to_owned(),
-        bytes: uri_bytes,
-    });
-    entries.push(WaylandClipboardEntry {
-        mime_type: GNOME_COPIED_FILES_MIME.to_owned(),
-        bytes: gnome_bytes,
-    });
-    entries
+) -> Result<(), FileClipboardError> {
+    device.write_selection(
+        SelectionTarget::Clipboard,
+        file_selection_content(selection),
+    )?;
+    Ok(())
 }
 
-pub(crate) fn text_clipboard_wayland_entries(text: String) -> Vec<WaylandClipboardEntry> {
-    let bytes: Arc<[u8]> = Arc::from(text.into_bytes());
-    TEXT_MIME_CANDIDATES
-        .iter()
-        .map(|mime| WaylandClipboardEntry {
-            mime_type: (*mime).to_owned(),
-            bytes: bytes.clone(),
-        })
-        .collect()
+/// 把纯文字放进剪贴板（复制路径、校验值；复制文件走 [`write_file_clipboard`]）。
+pub fn write_desktop_clipboard_text(
+    device: &WaylandDataDevice,
+    text: String,
+) -> Result<(), FileClipboardError> {
+    device.write_selection(SelectionTarget::Clipboard, SelectionContent::text(text))?;
+    Ok(())
 }
 
-fn file_clipboard_mime_sources(selection: &FileClipboardSelection) -> Vec<MimeSource> {
-    // wl-clipboard-rs 会把第一个文本类源的 payload 自动补挂到其余 text MIME；
-    // 明文路径源必须排第一，终端粘贴 text 目标才能拿到解码路径，
-    // 而 uri-list 保留百分号编码供文件管理器互操作。
-    vec![
-        MimeSource {
-            mime_type: MimeType::Specific(PLAIN_TEXT_MIME.to_owned()),
-            source: Source::Bytes(serialize_plain_paths(&selection.paths).into_bytes().into()),
-        },
-        MimeSource {
-            mime_type: MimeType::Specific(URI_LIST_MIME.to_owned()),
-            source: Source::Bytes(
-                uri_list(&selection.paths, selection.access)
-                    .into_bytes()
-                    .into(),
-            ),
-        },
-        MimeSource {
-            mime_type: MimeType::Specific(GNOME_COPIED_FILES_MIME.to_owned()),
-            source: Source::Bytes(serialize_gnome_copied_files(selection).into_bytes().into()),
-        },
-    ]
+/// 文件放进剪贴板时给的格式：所有文字格式都是明文路径（终端粘贴出来就是路径），`text/uri-list` 是
+/// 百分号编码的地址（非 UTF-8 文件名也不丢），`x-special/gnome-copied-files` 带着复制还是剪切。
+fn file_selection_content(selection: &FileClipboardSelection) -> SelectionContent {
+    SelectionContent::text(serialize_plain_paths(&selection.paths))
+        .with_format(
+            URI_LIST_MIME,
+            uri_list(&selection.paths, selection.access)
+                .into_bytes()
+                .into(),
+        )
+        .with_format(
+            GNOME_COPIED_FILES_MIME,
+            serialize_gnome_copied_files(selection).into_bytes().into(),
+        )
 }
 
-pub async fn read_file_clipboard() -> Result<Option<FileClipboardSelection>, FileClipboardError> {
-    let Some(mime_types) = read_clipboard_mime_types().await? else {
-        return Ok(None);
-    };
-
-    read_file_clipboard_from_mime_types(&mime_types).await
-}
-
-pub async fn read_desktop_clipboard() -> Result<Option<DesktopClipboardContent>, FileClipboardError>
-{
-    read_desktop_clipboard_with_wayland(None).await
-}
-
-pub async fn read_desktop_clipboard_with_wayland(
-    wayland: Option<Arc<WaylandDndController>>,
+pub async fn read_desktop_clipboard(
+    device: &WaylandDataDevice,
 ) -> Result<Option<DesktopClipboardContent>, FileClipboardError> {
-    if let Some(wayland) = wayland {
-        match wayland.read_clipboard().await {
-            Ok(content) => return Ok(content),
-            Err(WaylandClipboardError::InvalidPayload { mime, source }) => {
-                return Err(FileClipboardError::InvalidPayload { mime, source });
-            }
-            Err(
-                source @ (WaylandClipboardError::InvalidUtf8 { .. }
-                | WaylandClipboardError::PayloadTooLarge { .. }
-                | WaylandClipboardError::Timeout),
-            ) => {
-                return Err(FileClipboardError::WaylandClipboard { source });
-            }
-            Err(
-                source @ (WaylandClipboardError::NoFocus
-                | WaylandClipboardError::NoSerial
-                | WaylandClipboardError::WorkerStopped
-                | WaylandClipboardError::ReceiveFailed(_)),
-            ) => {
-                tracing::debug!(
-                    %source,
-                    "native Wayland clipboard read unavailable; falling back to wl-paste"
-                );
-            }
-        }
-    }
+    let mime_types = device.selection_formats(SelectionTarget::Clipboard).await?;
 
-    read_desktop_clipboard_via_wl_paste().await
-}
-
-async fn read_desktop_clipboard_via_wl_paste(
-) -> Result<Option<DesktopClipboardContent>, FileClipboardError> {
-    let Some(mime_types) = read_clipboard_mime_types().await? else {
-        return Ok(None);
-    };
-
-    if let Some(selection) = read_file_clipboard_from_mime_types(&mime_types).await? {
+    if let Some(selection) = read_file_clipboard_from_mime_types(device, &mime_types).await? {
         return Ok(Some(DesktopClipboardContent::Files(selection)));
     }
 
     if let Some((mime, extension)) = select_image_mime(&mime_types) {
-        let bytes = read_clipboard_bytes_payload(mime).await?;
+        let bytes = device
+            .read_selection(SelectionTarget::Clipboard, mime)
+            .await?;
         if !bytes.is_empty() {
             return Ok(Some(DesktopClipboardContent::Image(ClipboardImage::new(
                 mime, extension, bytes,
@@ -361,7 +158,7 @@ async fn read_desktop_clipboard_via_wl_paste(
     }
 
     if let Some(mime) = select_text_mime(&mime_types) {
-        let text = read_clipboard_text_payload(mime).await?;
+        let text = read_clipboard_text_payload(device, mime).await?;
         if !text.is_empty() {
             return Ok(Some(DesktopClipboardContent::Text(text)));
         }
@@ -371,13 +168,14 @@ async fn read_desktop_clipboard_via_wl_paste(
 }
 
 async fn read_file_clipboard_from_mime_types(
+    device: &WaylandDataDevice,
     mime_types: &[String],
 ) -> Result<Option<FileClipboardSelection>, FileClipboardError> {
     if mime_types
         .iter()
         .any(|mime_type| mime_type == GNOME_COPIED_FILES_MIME)
     {
-        let payload = read_clipboard_text_payload(GNOME_COPIED_FILES_MIME).await?;
+        let payload = read_clipboard_text_payload(device, GNOME_COPIED_FILES_MIME).await?;
         let selection = parse_gnome_copied_files(&payload).map_err(|source| {
             FileClipboardError::InvalidPayload {
                 mime: GNOME_COPIED_FILES_MIME,
@@ -391,7 +189,7 @@ async fn read_file_clipboard_from_mime_types(
         .iter()
         .any(|mime_type| mime_type == URI_LIST_MIME)
     {
-        let payload = read_clipboard_text_payload(URI_LIST_MIME).await?;
+        let payload = read_clipboard_text_payload(device, URI_LIST_MIME).await?;
         let (paths, access) =
             parse_uri_list(&payload).map_err(|source| FileClipboardError::InvalidPayload {
                 mime: URI_LIST_MIME,
@@ -410,7 +208,7 @@ async fn read_file_clipboard_from_mime_types(
     Ok(None)
 }
 
-pub(crate) fn select_image_mime(mime_types: &[String]) -> Option<(&'static str, &'static str)> {
+fn select_image_mime(mime_types: &[String]) -> Option<(&str, &str)> {
     IMAGE_MIME_EXTENSIONS
         .iter()
         .find_map(|(candidate, extension)| {
@@ -421,8 +219,8 @@ pub(crate) fn select_image_mime(mime_types: &[String]) -> Option<(&'static str, 
         })
 }
 
-pub(crate) fn select_text_mime(mime_types: &[String]) -> Option<&str> {
-    for candidate in TEXT_MIME_CANDIDATES {
+fn select_text_mime(mime_types: &[String]) -> Option<&str> {
+    for candidate in TEXT_MIME_TYPES {
         if let Some(mime_type) = mime_types
             .iter()
             .find(|mime_type| mime_type.eq_ignore_ascii_case(candidate))
@@ -498,9 +296,7 @@ pub fn parse_file_uri_list(payload: &str) -> Result<Vec<PathBuf>, FileClipboardP
 }
 
 /// 剪贴板上的地址：都是 `file:`，或都是 `admin:///`（一批里两样混着的不收）。
-pub(crate) fn parse_uri_list(
-    payload: &str,
-) -> Result<(Vec<PathBuf>, FileAccess), FileClipboardPayloadError> {
+fn parse_uri_list(payload: &str) -> Result<(Vec<PathBuf>, FileAccess), FileClipboardPayloadError> {
     let mut access = None;
     let mut paths = Vec::new();
     for uri in uri_lines(payload) {
@@ -532,86 +328,17 @@ fn uri_lines(payload: &str) -> impl Iterator<Item = &str> {
         .filter(|line| !line.is_empty() && !line.starts_with('#'))
 }
 
-async fn read_clipboard_mime_types() -> Result<Option<Vec<String>>, FileClipboardError> {
-    let output = Command::new(WL_PASTE)
-        .arg("--list-types")
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-        .await
-        .map_err(|source| FileClipboardError::Spawn {
-            command: WL_PASTE,
-            source,
-        })?;
-
-    if !output.status.success() {
-        return Ok(None);
-    }
-
-    let output = String::from_utf8(output.stdout).map_err(|source| {
-        FileClipboardError::InvalidCommandOutput {
-            command: WL_PASTE,
-            source,
-        }
-    })?;
-    Ok(Some(
-        output
-            .lines()
-            .map(str::trim)
-            .filter(|line| !line.is_empty())
-            .map(str::to_owned)
-            .collect(),
-    ))
-}
-
-async fn read_clipboard_text_payload(mime: &str) -> Result<String, FileClipboardError> {
-    let output = Command::new(WL_PASTE)
-        .arg("--no-newline")
-        .arg("--type")
-        .arg(mime)
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-        .await
-        .map_err(|source| FileClipboardError::Spawn {
-            command: WL_PASTE,
-            source,
-        })?;
-
-    if !output.status.success() {
-        return Err(FileClipboardError::Failed {
-            command: WL_PASTE,
-            status: output.status,
-        });
-    }
-
-    String::from_utf8(output.stdout).map_err(|source| FileClipboardError::InvalidCommandOutput {
-        command: WL_PASTE,
+async fn read_clipboard_text_payload(
+    device: &WaylandDataDevice,
+    mime: &str,
+) -> Result<String, FileClipboardError> {
+    let bytes = device
+        .read_selection(SelectionTarget::Clipboard, mime)
+        .await?;
+    String::from_utf8(bytes).map_err(|source| FileClipboardError::NotText {
+        mime: mime.to_owned(),
         source,
     })
-}
-
-async fn read_clipboard_bytes_payload(mime: &str) -> Result<Vec<u8>, FileClipboardError> {
-    let output = Command::new(WL_PASTE)
-        .arg("--type")
-        .arg(mime)
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-        .await
-        .map_err(|source| FileClipboardError::Spawn {
-            command: WL_PASTE,
-            source,
-        })?;
-
-    if output.status.success() {
-        Ok(output.stdout)
-    } else {
-        Err(FileClipboardError::Failed {
-            command: WL_PASTE,
-            status: output.status,
-        })
-    }
 }
 
 fn path_uri(path: &Path, access: FileAccess) -> String {
@@ -778,33 +505,21 @@ mod tests {
             FileAccess::Own,
         );
 
-        let sources = file_clipboard_mime_sources(&selection);
+        let content = file_selection_content(&selection);
 
-        assert_eq!(sources.len(), 3);
+        // 终端等只认文字的程序粘贴出来是路径本身，不是 `file:///tmp/a%20b`。
+        for text_mime in TEXT_MIME_TYPES {
+            assert_eq!(content.bytes(text_mime).as_deref(), Some(&b"/tmp/a b"[..]));
+        }
         assert_eq!(
-            sources[0].mime_type,
-            MimeType::Specific(PLAIN_TEXT_MIME.to_owned())
+            content.bytes(URI_LIST_MIME).as_deref(),
+            Some(&b"file:///tmp/a%20b"[..])
         );
         assert_eq!(
-            sources[1].mime_type,
-            MimeType::Specific(URI_LIST_MIME.to_owned())
+            content.bytes(GNOME_COPIED_FILES_MIME).as_deref(),
+            Some(&b"cut\nfile:///tmp/a%20b"[..])
         );
-        assert_eq!(
-            sources[2].mime_type,
-            MimeType::Specific(GNOME_COPIED_FILES_MIME.to_owned())
-        );
-        assert!(matches!(
-            &sources[0].source,
-            Source::Bytes(bytes) if bytes.as_ref() == b"/tmp/a b"
-        ));
-        assert!(matches!(
-            &sources[1].source,
-            Source::Bytes(bytes) if bytes.as_ref() == b"file:///tmp/a%20b"
-        ));
-        assert!(matches!(
-            &sources[2].source,
-            Source::Bytes(bytes) if bytes.as_ref() == b"cut\nfile:///tmp/a%20b"
-        ));
+        assert_eq!(content.mime_types().len(), TEXT_MIME_TYPES.len() + 2);
     }
 
     #[test]
@@ -817,47 +532,6 @@ mod tests {
         let payload = serialize_plain_paths(&paths);
 
         assert_eq!(payload, "/tmp/a b\n/tmp/non-utf8-\u{FFFD}");
-    }
-
-    #[tokio::test]
-    #[ignore = "requires an interactive Wayland clipboard"]
-    async fn file_clipboard_writes_uri_list_and_gnome_mime_types() {
-        write_file_clipboard(FileClipboardSelection::new(
-            FileClipboardOperation::Copy,
-            vec![PathBuf::from("/tmp/clipboard file")],
-            FileAccess::Own,
-        ))
-        .await
-        .unwrap();
-
-        let mime_types = read_clipboard_mime_types().await.unwrap().unwrap();
-        assert!(mime_types.iter().any(|mime| mime == "text/plain"));
-        assert!(mime_types.iter().any(|mime| mime == PLAIN_TEXT_MIME));
-        assert!(mime_types.iter().any(|mime| mime == "UTF8_STRING"));
-        assert!(mime_types.iter().any(|mime| mime == "TEXT"));
-        assert!(mime_types.iter().any(|mime| mime == "STRING"));
-        assert!(mime_types.iter().any(|mime| mime == URI_LIST_MIME));
-        assert!(mime_types
-            .iter()
-            .any(|mime| mime == GNOME_COPIED_FILES_MIME));
-        assert_eq!(
-            read_clipboard_text_payload(PLAIN_TEXT_MIME).await.unwrap(),
-            "/tmp/clipboard file"
-        );
-        assert_eq!(
-            read_clipboard_text_payload("text/plain").await.unwrap(),
-            "/tmp/clipboard file"
-        );
-        assert_eq!(
-            read_clipboard_text_payload(URI_LIST_MIME).await.unwrap(),
-            "file:///tmp/clipboard%20file"
-        );
-        assert_eq!(
-            read_clipboard_text_payload(GNOME_COPIED_FILES_MIME)
-                .await
-                .unwrap(),
-            "copy\nfile:///tmp/clipboard%20file"
-        );
     }
 
     #[test]
@@ -886,39 +560,5 @@ mod tests {
             error,
             FileClipboardPayloadError::UnsupportedUri { .. }
         ));
-    }
-
-    #[test]
-    fn wayland_entries_cover_plain_text_aliases_uri_list_and_gnome_files() {
-        let selection = FileClipboardSelection::new(
-            FileClipboardOperation::Copy,
-            vec![PathBuf::from("/root/a b")],
-            FileAccess::Administrator,
-        );
-        let entries = file_clipboard_wayland_entries(&selection);
-        let by_mime = |mime: &str| {
-            entries
-                .iter()
-                .find(|entry| entry.mime_type == mime)
-                .map(|entry| entry.bytes.as_ref())
-        };
-
-        for text_mime in TEXT_MIME_CANDIDATES {
-            assert_eq!(by_mime(text_mime), Some(b"/root/a b".as_slice()));
-        }
-        assert_eq!(
-            by_mime(URI_LIST_MIME),
-            Some(b"admin:///root/a%20b".as_slice())
-        );
-        assert_eq!(
-            by_mime(GNOME_COPIED_FILES_MIME),
-            Some(b"copy\nadmin:///root/a%20b".as_slice())
-        );
-
-        let text_entries = text_clipboard_wayland_entries("sha256-digest".to_owned());
-        assert_eq!(text_entries.len(), TEXT_MIME_CANDIDATES.len());
-        assert!(text_entries
-            .iter()
-            .all(|entry| entry.bytes.as_ref() == b"sha256-digest"));
     }
 }

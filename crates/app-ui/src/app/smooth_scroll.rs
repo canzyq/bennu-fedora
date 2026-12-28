@@ -79,6 +79,9 @@ pub(crate) fn smooth_scroll_id(region: &ScrollbarRegion) -> iced::widget::Id {
         ScrollbarRegion::AddressBar(pane_id) => {
             iced::widget::Id::from(format!("address-bar-{}", pane_id.key()))
         }
+        ScrollbarRegion::TabStrip(pane_id) => {
+            iced::widget::Id::from(format!("tab-strip-{}", pane_id.key()))
+        }
         ScrollbarRegion::PaneList(pane_id) => {
             iced::widget::Id::from(format!("pane-list-{}", pane_id.key()))
         }
@@ -113,13 +116,18 @@ pub(crate) fn smooth_scroll_id(region: &ScrollbarRegion) -> iced::widget::Id {
 fn smooth_scroll_axis(region: &ScrollbarRegion) -> SmoothScrollAxis {
     match region {
         ScrollbarRegion::AddressBar(_) => SmoothScrollAxis::HorizontalFromPrimaryWheel,
-        ScrollbarRegion::ColumnBrowser(_) => SmoothScrollAxis::Horizontal,
+        // 标签条：Shift+滚轮、触控板横滑滚动它；竖着滚滚轮不认领，留给标签条切标签页。
+        ScrollbarRegion::ColumnBrowser(_) | ScrollbarRegion::TabStrip(_) => {
+            SmoothScrollAxis::Horizontal
+        }
         // 多栏单列是竖向滚动区：shift 横滚的目标是外层整排列排
         // (ColumnBrowser)，本区在 shift 下不认领滚轮，让事件冒泡。
         ScrollbarRegion::Column { .. } => SmoothScrollAxis::VerticalIgnoringShift,
         // 分页文档（放大后超宽）、SQLite 数据网格和文本查看器两个方向都能滚：用竖向轴会
         // 丢掉触控板、小红点的横向分量。文本查看器自己推进滚轮，这里只表明它是两向区。
-        ScrollbarRegion::PreviewDocument
+        // 列表窄于各列最小宽度时横向滚动。
+        ScrollbarRegion::PaneList(_)
+        | ScrollbarRegion::PreviewDocument
         | ScrollbarRegion::PreviewSqliteData
         | ScrollbarRegion::TextPreview => SmoothScrollAxis::Both,
         _ => SmoothScrollAxis::Vertical,
@@ -201,15 +209,21 @@ mod tests {
         wheel_delta_for_axis(smooth_scroll_axis(region), shift_pressed, delta)
     }
 
+    /// 标签条也是：竖着滚的滚轮不认领，留给标签条切标签页。
     #[test]
     fn horizontal_region_ignores_unshifted_vertical_wheel() {
-        let delta = wheel_delta_for_region(
-            &ScrollbarRegion::ColumnBrowser(BrowserPaneId::PRIMARY),
-            false,
-            mouse::ScrollDelta::Lines { x: 0.0, y: -1.0 },
-        );
+        for region in [
+            ScrollbarRegion::ColumnBrowser(BrowserPaneId::PRIMARY),
+            ScrollbarRegion::TabStrip(BrowserPaneId::PRIMARY),
+        ] {
+            let delta = wheel_delta_for_region(
+                &region,
+                false,
+                mouse::ScrollDelta::Lines { x: 0.0, y: -1.0 },
+            );
 
-        assert_eq!(delta, None);
+            assert_eq!(delta, None);
+        }
     }
 
     #[test]
@@ -235,8 +249,9 @@ mod tests {
     /// 两向区（放大后超宽的分页文档、SQLite 数据网格）保留触控板、小红点的横向分量；斜着划
     /// 两个方向一起动，纯横划也由它们认领（否则落回 iced 自带的滚动，没有惯性）。
     #[test]
-    fn two_way_preview_regions_keep_the_sideways_part_of_a_touchpad_swipe() {
+    fn two_way_regions_keep_the_sideways_part_of_a_touchpad_swipe() {
         for region in [
+            ScrollbarRegion::PaneList(BrowserPaneId::PRIMARY),
             ScrollbarRegion::PreviewDocument,
             ScrollbarRegion::PreviewSqliteData,
         ] {
@@ -287,7 +302,6 @@ mod tests {
     #[test]
     fn vertical_regions_still_drop_the_sideways_part() {
         for region in [
-            ScrollbarRegion::PaneList(BrowserPaneId::PRIMARY),
             ScrollbarRegion::PreviewDirectory,
             ScrollbarRegion::PreviewArchive,
             ScrollbarRegion::MarkdownPreview,

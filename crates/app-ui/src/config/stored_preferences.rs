@@ -239,6 +239,9 @@ pub(crate) struct StoredUserPreferences {
     /// 局域网 HTTP / WebDAV 文件共享设置（参考 EchoFS）；None = 使用默认设置，保持旧快照兼容。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub file_share: Option<StoredFileSharePreferences>,
+    /// 双击文件区空白处执行什么（`none`、内置命令或动作的存储名）；None = 旧版本数据。
+    #[serde(default)]
+    pub blank_double_click: Option<String>,
 }
 
 /// 局域网文件共享的持久化选项（不含明文密码）。
@@ -387,6 +390,7 @@ impl Default for StoredUserPreferences {
             super_box_found_in_columns: None,
             smart_folders: Vec::new(),
             file_share: None,
+            blank_double_click: None,
         }
     }
 }

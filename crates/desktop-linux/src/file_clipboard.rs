@@ -282,7 +282,7 @@ fn uri_list(paths: &[PathBuf], access: FileAccess) -> String {
 
 /// text/plain 是文本 MIME，非 UTF-8 文件名按 lossy 处理；
 /// 字节级精确表示由百分号编码的 `text/uri-list` 承担。
-fn serialize_plain_paths(paths: &[PathBuf]) -> String {
+pub(crate) fn serialize_plain_paths(paths: &[PathBuf]) -> String {
     paths
         .iter()
         .map(|path| path.to_string_lossy())

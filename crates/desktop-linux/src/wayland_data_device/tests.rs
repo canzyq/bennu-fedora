@@ -30,12 +30,28 @@ fn drag_payload_is_operation_neutral_and_uses_uri_list_line_endings() {
 
     let payload = DragPayload::new(&paths);
 
-    let expected = &b"file:///tmp/a%20b\r\nfile:///tmp/c\r\n"[..];
+    let expected_uri_list = &b"file:///tmp/a%20b\r\nfile:///tmp/c\r\n"[..];
+    let expected_plain_paths = &b"/tmp/a b\n/tmp/c"[..];
     assert_eq!(
         payload.for_mime(INTERNAL_FILE_DRAG_MIME).as_deref(),
-        Some(expected)
+        Some(expected_uri_list)
     );
-    assert_eq!(payload.for_mime(URI_LIST_MIME).as_deref(), Some(expected));
+    assert_eq!(
+        payload.for_mime(URI_LIST_MIME).as_deref(),
+        Some(expected_uri_list)
+    );
+    assert_eq!(
+        payload.for_mime("text/plain;charset=utf-8").as_deref(),
+        Some(expected_plain_paths)
+    );
+    assert_eq!(
+        payload.for_mime("UTF8_STRING").as_deref(),
+        Some(expected_plain_paths)
+    );
+    assert_eq!(
+        payload.for_mime("text/plain").as_deref(),
+        Some(expected_plain_paths)
+    );
     assert_eq!(payload.for_mime(GNOME_COPIED_FILES_MIME), None);
     assert!(!FILE_DRAG_SOURCE_MIME_TYPES.contains(&GNOME_COPIED_FILES_MIME));
     assert!(start_drop_reading(
@@ -44,6 +60,24 @@ fn drag_payload_is_operation_neutral_and_uses_uri_list_line_endings() {
         DropAcceptance::FilesAndContent
     )
     .is_some());
+}
+
+#[test]
+fn drag_source_offers_uri_list_after_plain_text_mimes() {
+    let uri_list_index = FILE_DRAG_SOURCE_MIME_TYPES
+        .iter()
+        .position(|mime| *mime == URI_LIST_MIME)
+        .expect("text/uri-list offered");
+    for plain_mime in ["text/plain", "UTF8_STRING", "text/plain;charset=utf-8"] {
+        let plain_index = FILE_DRAG_SOURCE_MIME_TYPES
+            .iter()
+            .position(|mime| *mime == plain_mime)
+            .unwrap_or_else(|| panic!("{plain_mime} offered"));
+        assert!(
+            plain_index < uri_list_index,
+            "{plain_mime} should be offered before {URI_LIST_MIME} so LIFO readers fetch {URI_LIST_MIME} first"
+        );
+    }
 }
 
 #[test]

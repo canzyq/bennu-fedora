@@ -11,16 +11,20 @@ use super::{
     URI_LIST_MIME,
 };
 use crate::dropped_content::{DropAcceptance, DropReading};
-use crate::file_clipboard::serialize_file_uri_list;
+use crate::file_clipboard::{serialize_file_uri_list, serialize_plain_paths};
 
 pub(super) struct DragPayload {
     /// 接收方每要一次就写一份；写是分段等可写的，各份共用这一个。
     uri_list: Arc<[u8]>,
+    /// 纯文本 MIME 返回换行分隔的文件路径，与剪贴板和 GTK/Nautilus 保持一致，避免拖给支持文本输入的
+    /// 接收端时被当成 `file://` URL 文本粘贴。
+    plain_paths: Arc<[u8]>,
 }
 
 impl DragPayload {
     pub(super) fn new(paths: &[PathBuf]) -> Self {
         let uri_list = serialize_file_uri_list(paths);
+        let plain_paths = serialize_plain_paths(paths);
         Self {
             uri_list: if uri_list.is_empty() {
                 Arc::from([].as_slice())
@@ -29,16 +33,16 @@ impl DragPayload {
                     .into_bytes()
                     .into()
             },
+            plain_paths: plain_paths.into_bytes().into(),
         }
     }
 
     pub(super) fn for_mime(&self, mime: &str) -> Option<Arc<[u8]>> {
         match mime {
-            INTERNAL_FILE_DRAG_MIME
-            | URI_LIST_MIME
-            | "text/plain;charset=utf-8"
-            | "UTF8_STRING"
-            | "text/plain" => Some(self.uri_list.clone()),
+            INTERNAL_FILE_DRAG_MIME | URI_LIST_MIME => Some(self.uri_list.clone()),
+            "text/plain;charset=utf-8" | "UTF8_STRING" | "text/plain" => {
+                Some(self.plain_paths.clone())
+            }
             _ => None,
         }
     }

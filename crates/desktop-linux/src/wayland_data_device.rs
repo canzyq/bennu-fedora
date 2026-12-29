@@ -61,12 +61,15 @@ use self::drag_icon::{WaylandDragIconSurface, INITIAL_DRAG_ICON_POOL_BYTES};
 use self::selection::{ClipboardSource, PrimarySource};
 use crate::file_clipboard::{FileClipboardPayloadError, URI_LIST_MIME};
 
+/// 把 `text/uri-list` 放在各纯文本 MIME 之后，与 GTK/Nautilus 的 offer 相对顺序一致，
+/// 这样 Chromium/Electron Ozone Wayland 按逆序（LIFO）拉取 offer 时会优先读到 `text/uri-list`，
+/// 同时保留 `text/plain` 与 `UTF8_STRING` 以兼容依赖它们的接收端。
 const FILE_DRAG_SOURCE_MIME_TYPES: &[&str] = &[
     INTERNAL_FILE_DRAG_MIME,
-    URI_LIST_MIME,
-    "text/plain;charset=utf-8",
-    "UTF8_STRING",
     "text/plain",
+    "UTF8_STRING",
+    "text/plain;charset=utf-8",
+    URI_LIST_MIME,
 ];
 const FILE_DRAG_SOURCE_ACTIONS: DndAction = DndAction::Copy.union(DndAction::Move);
 const INTERNAL_FILE_DRAG_MIME: &str = "application/x-bennu-internal-dnd";

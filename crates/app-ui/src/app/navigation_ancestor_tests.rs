@@ -154,3 +154,165 @@ async fn a_vanished_folder_is_not_left_selected_in_its_parent() {
     assert_eq!(browser.tab().selected, None);
     assert_eq!(browser.pending_selection_reveal, None);
 }
+
+#[derive(Default)]
+struct RecordedColumnScroll {
+    x_offsets: Vec<f32>,
+}
+
+impl iced::advanced::widget::operation::Scrollable for RecordedColumnScroll {
+    fn snap_to(&mut self, _offset: iced::widget::scrollable::RelativeOffset<Option<f32>>) {}
+
+    fn scroll_to(&mut self, offset: iced::widget::scrollable::AbsoluteOffset<Option<f32>>) {
+        if let Some(x) = offset.x {
+            self.x_offsets.push(x);
+        }
+    }
+
+    fn scroll_by(
+        &mut self,
+        _offset: iced::widget::scrollable::AbsoluteOffset,
+        _bounds: iced::Rectangle,
+        _content_bounds: iced::Rectangle,
+    ) {
+    }
+}
+
+async fn collect_column_scroll_x_offsets(
+    task: iced::Task<crate::model::Message>,
+    pane_id: crate::model::BrowserPaneId,
+    current_offset_x: f32,
+    viewport_width: f32,
+    content_width: f32,
+) -> Vec<f32> {
+    use iced::futures::StreamExt;
+    use iced_runtime::Action;
+
+    let Some(mut stream) = iced_runtime::task::into_stream(task) else {
+        return Vec::new();
+    };
+    let target_id: iced::advanced::widget::Id = crate::view::column_browser_scroll_id(pane_id).into();
+    let mut recorded = RecordedColumnScroll::default();
+    let bounds = iced::Rectangle {
+        x: 0.0,
+        y: 0.0,
+        width: viewport_width,
+        height: 600.0,
+    };
+    let content_bounds = iced::Rectangle {
+        x: 0.0,
+        y: 0.0,
+        width: content_width,
+        height: 600.0,
+    };
+    let translation = iced::Vector::new(current_offset_x, 0.0);
+    // 收集任务流中所有 widget 操作：用短超时兜底，避免任何挂起的后台任务阻塞测试。
+    let _ = tokio::time::timeout(std::time::Duration::from_millis(200), async {
+        while let Some(action) = stream.next().await {
+            if let Action::Widget(mut operation) = action {
+                operation.scrollable(
+                    Some(&target_id),
+                    bounds,
+                    content_bounds,
+                    translation,
+                    &mut recorded,
+                );
+            }
+        }
+    })
+    .await;
+    recorded.x_offsets
+}
+
+#[tokio::test]
+async fn sidebar_jump_from_deep_columns_resets_horizontal_scroll_to_first_column() {
+    let mut browser = browser_in(Path::new("/home/user/project"), BrowserViewMode::Columns);
+    let deep = PathBuf::from("/home/user/project/a/b/c/d/e");
+    browser.tab_mut().deepest_open_column_directory = Some(deep.clone());
+    browser.select_path(deep.join("file.rs"));
+    browser.pane_mut().column_browser_viewport = crate::model::ColumnBrowserViewport {
+        offset_x: 1200.0,
+        width: 720.0,
+    };
+
+    // 1) 跳到另一个快捷目录：清掉深层栏并把横向滚动归零。
+    let task = browser.navigate_to_sidebar_directory(PathBuf::from("/home/user/other"));
+    let offsets =
+        collect_column_scroll_x_offsets(task, browser.active_pane_id(), 1200.0, 720.0, 2100.0)
+            .await;
+
+    assert_eq!(
+        browser.tab().current_directory(),
+        Some(Path::new("/home/user/other"))
+    );
+    assert_eq!(browser.tab().deepest_open_column_directory, None);
+    assert_eq!(browser.pane().column_browser_viewport.offset_x, 0.0);
+    assert_eq!(offsets, vec![0.0]);
+}
+
+#[tokio::test]
+async fn sidebar_jump_to_ancestor_from_deep_columns_shows_target_root_without_trailing_deep_columns() {
+    let mut browser = browser_in(Path::new("/home/user/project"), BrowserViewMode::Columns);
+    let deep = PathBuf::from("/home/user/project/a/b/c/d/e");
+    browser.tab_mut().deepest_open_column_directory = Some(deep.clone());
+    browser.select_path(deep.join("file.rs"));
+    browser.pane_mut().column_browser_viewport = crate::model::ColumnBrowserViewport {
+        offset_x: 1200.0,
+        width: 720.0,
+    };
+
+    // 2) 点侧栏上级目录（例如主目录 / 工作区）：不沿用旧深层栏链，直接把目标目录显示在最左首栏。
+    let task = browser.navigate_to_sidebar_directory(PathBuf::from("/home/user"));
+    let offsets =
+        collect_column_scroll_x_offsets(task, browser.active_pane_id(), 1200.0, 720.0, 2100.0)
+            .await;
+
+    assert_eq!(
+        browser.tab().current_directory(),
+        Some(Path::new("/home/user"))
+    );
+    assert_eq!(browser.tab().deepest_open_column_directory, None);
+    assert_eq!(browser.tab().selected, None);
+    assert_eq!(browser.pane().column_browser_viewport.offset_x, 0.0);
+    assert_eq!(offsets, vec![0.0]);
+}
+
+#[tokio::test]
+async fn going_up_from_deep_columns_keeps_chain_and_scrolls_first_column_into_view() {
+    let mut browser = browser_in(Path::new("/w/a"), BrowserViewMode::Columns);
+    let deep = PathBuf::from("/w/a/b/c/d/e");
+    browser.tab_mut().deepest_open_column_directory = Some(deep.clone());
+    browser.select_path(deep.join("f.txt"));
+    browser.pane_mut().column_browser_viewport = crate::model::ColumnBrowserViewport {
+        offset_x: 1200.0,
+        width: 720.0,
+    };
+
+    let task = browser.navigate_up();
+    let offsets =
+        collect_column_scroll_x_offsets(task, browser.active_pane_id(), 1200.0, 720.0, 2100.0)
+            .await;
+
+    assert_eq!(browser.tab().current_directory(), Some(Path::new("/w")));
+    assert_eq!(
+        browser.tab().deepest_open_column_directory.as_deref(),
+        Some(deep.as_path())
+    );
+    assert_eq!(offsets, vec![0.0]);
+}
+
+#[tokio::test]
+async fn reveal_in_columns_still_focuses_latest_column_without_conflicting_reset() {
+    let mut browser = browser_in(Path::new("/other"), BrowserViewMode::Columns);
+    let target = PathBuf::from("/w/a/b/c/d/e");
+
+    let task = browser.reveal_in_columns(target.clone(), Some(target.join("hit.rs")));
+    let offsets =
+        collect_column_scroll_x_offsets(task, browser.active_pane_id(), 0.0, 720.0, 2400.0).await;
+
+    assert_eq!(offsets.len(), 1);
+    assert!(
+        offsets[0] > 0.0,
+        "reveal_in_columns should scroll right to the deepest target column, got {offsets:?}"
+    );
+}

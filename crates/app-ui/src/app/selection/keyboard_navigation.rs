@@ -16,6 +16,14 @@ use crate::model::{
     ImageViewports, Message, NavigationMode, PreviewState, PreviewWindowProfile, ReadFailureReason,
 };
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in crate::app) enum ColumnRevealFocus {
+    /// 跳到最深一栏（搜索结果定位、地址建议等：用户要看的是最深处的目标）。
+    Latest,
+    /// 回到最左一栏（导航到上级目录等：用户要看的是刚进入的根目录）。
+    First,
+}
+
 impl FileBrowser {
     pub(crate) fn activate_selected_path(&mut self) -> Task<Message> {
         if !self.file_browser_content_shortcuts_enabled() {
@@ -140,6 +148,15 @@ impl FileBrowser {
         folder: PathBuf,
         selection: Option<PathBuf>,
     ) -> Task<Message> {
+        self.reveal_in_columns_with_focus(folder, selection, ColumnRevealFocus::Latest)
+    }
+
+    pub(in crate::app) fn reveal_in_columns_with_focus(
+        &mut self,
+        folder: PathBuf,
+        selection: Option<PathBuf>,
+        focus: ColumnRevealFocus,
+    ) -> Task<Message> {
         let current = self.tab().current_directory().map(Path::to_path_buf);
         let root = match &current {
             Some(current) if folder.starts_with(current) => current.clone(),
@@ -148,7 +165,9 @@ impl FileBrowser {
         };
         let mut tasks = Vec::new();
         if current.as_ref() != Some(&root) {
-            tasks.push(self.navigate_to(root.clone(), NavigationMode::RecordHistory));
+            tasks.push(
+                self.navigate_to_for_column_reveal(root.clone(), NavigationMode::RecordHistory),
+            );
         }
         // 先换点名再开栏：要重读的上级和新开的栏都按新规则列。
         tasks.push(self.reveal_path(selection.clone().unwrap_or_else(|| folder.clone())));
@@ -165,8 +184,12 @@ impl FileBrowser {
         if let Some(selection) = selection {
             self.select_path(selection);
         }
+        let scroll_task = match focus {
+            ColumnRevealFocus::Latest => self.focus_latest_column(),
+            ColumnRevealFocus::First => self.reset_column_browser_scroll(self.active_pane_id()),
+        };
         tasks.extend([
-            self.focus_latest_column(),
+            scroll_task,
             self.request_browser_session_save(),
             self.reveal_address_bar_current_segment(self.active_pane_id()),
         ]);

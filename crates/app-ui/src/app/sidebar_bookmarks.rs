@@ -7,9 +7,8 @@ use iced::{Point, Rectangle, Task};
 use super::{FileBrowser, POINTER_DRAG_ACTIVATION_DISTANCE};
 use crate::animation::elapsed_fraction as sidebar_bookmark_animation_progress;
 use crate::model::{
-    ContextMenuState, FileDragPhase, FileDropTarget, Message, NavigationMode,
-    SidebarBookmarkContextMenuState, SidebarBookmarkDragState, SidebarBookmarkDropSlot,
-    SidebarLocation, SidebarLocationKind,
+    ContextMenuState, FileDragPhase, FileDropTarget, Message, SidebarBookmarkContextMenuState,
+    SidebarBookmarkDragState, SidebarBookmarkDropSlot, SidebarLocation, SidebarLocationKind,
 };
 use bennu_sidebar::sidebar_favorite_configs;
 use bennu_theme::animation::ease_out_cubic as sidebar_bookmark_ease_out_cubic;
@@ -297,7 +296,7 @@ impl FileBrowser {
         }
         Task::batch([
             self.commit_rename_if_active(),
-            self.navigate_to(drag.path, NavigationMode::RecordHistory),
+            self.navigate_to_sidebar_directory(drag.path),
         ])
     }
 

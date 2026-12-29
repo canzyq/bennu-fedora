@@ -1070,7 +1070,7 @@ impl FileBrowser {
             Message::TabFileDropHoverElapsed(hover) => self.accept_tab_hover_elapsed(hover),
             Message::NavigateTo(path) => Task::batch([
                 self.commit_rename_if_active(),
-                self.navigate_to(path, NavigationMode::RecordHistory),
+                self.navigate_to_sidebar_directory(path),
             ]),
             Message::OpenPath(path) => {
                 Task::batch([self.commit_rename_if_active(), self.open_path(path)])

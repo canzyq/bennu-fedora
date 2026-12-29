@@ -5,7 +5,7 @@ use iced::Task;
 
 use super::FileBrowser;
 use crate::commands::{sidebar_device_action_command, sidebar_devices_command};
-use crate::model::{BrowserPaneId, ContextMenuState, Message, NavigationMode};
+use crate::model::{BrowserPaneId, ContextMenuState, Message};
 use crate::sidebar_devices::{
     SidebarDeviceAction, SidebarDeviceActionRequest, SidebarDeviceContextMenuState,
     SidebarDeviceEntry,
@@ -62,10 +62,7 @@ impl FileBrowser {
         self.context_menu = None;
 
         if let Some(path) = device.primary_mount_path().map(PathBuf::from) {
-            return Task::batch([
-                rename_command,
-                self.navigate_to(path, NavigationMode::RecordHistory),
-            ]);
+            return Task::batch([rename_command, self.navigate_to_sidebar_directory(path)]);
         }
         let action = if device.locked {
             SidebarDeviceAction::Unlock
@@ -165,7 +162,7 @@ impl FileBrowser {
         match (result, device) {
             (Ok(SidebarDeviceActionOutcome::Opened(path)), Some(_)) => Task::batch([
                 refresh_command,
-                self.navigate_to(path, NavigationMode::RecordHistory),
+                self.navigate_to_sidebar_directory(path),
             ]),
             (
                 Ok(SidebarDeviceActionOutcome::NeedsPassphrase {

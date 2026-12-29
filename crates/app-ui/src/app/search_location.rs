@@ -90,6 +90,7 @@ impl FileBrowser {
         tab.clear_selection();
         tab.directory_collection_phase = DirectoryCollectionPhase::Ready;
         self.set_entries(empty_directory_entry_snapshot());
+        let pane_id = self.active_pane_id();
         let pane = self.pane_mut();
         pane.reset_directory_view();
         pane.directory_loading_placeholder = None;
@@ -100,8 +101,9 @@ impl FileBrowser {
         self.prune_list_directory_summaries_to_live_roots();
         Task::batch([
             cancel_address_editing,
+            self.reset_column_browser_scroll(pane_id),
             self.request_browser_session_save(),
-            self.reveal_address_bar_current_segment(self.active_pane_id()),
+            self.reveal_address_bar_current_segment(pane_id),
         ])
     }
 

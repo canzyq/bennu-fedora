@@ -36,6 +36,7 @@ mod file_drop_target;
 mod keyboard_movement;
 pub(in crate::app) use keyboard_movement::letter_input_deadline;
 mod keyboard_navigation;
+pub(in crate::app) use keyboard_navigation::ColumnRevealFocus;
 mod marquee;
 mod pointer_press;
 pub(in crate::app) use marquee::MarqueeApplied;

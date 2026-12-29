@@ -228,7 +228,49 @@ impl FileBrowser {
     }
 
     pub(crate) fn navigate_to(&mut self, path: PathBuf, mode: NavigationMode) -> Task<Message> {
-        let came_out_of = self.came_out_of(&path);
+        self.navigate_to_with_column_behavior(
+            path,
+            mode,
+            ColumnNavigationBehavior::PreserveAncestorColumns,
+        )
+    }
+
+    /// 侧栏/快捷入口直接跳转到某个文件夹：多栏视图下以该目录作为最左首栏并重置横向滚动，
+    /// 避免从深层子目录跳回上级或切到别的收藏目录时仍停在旧的最后一栏视角。
+    pub(super) fn navigate_to_sidebar_directory(&mut self, path: PathBuf) -> Task<Message> {
+        self.navigate_to_with_column_behavior(
+            path,
+            NavigationMode::RecordHistory,
+            ColumnNavigationBehavior::ResetColumnsToRoot,
+        )
+    }
+
+    /// 供 `reveal_in_columns` 切换根目录使用：不发冲突的横向归零滚动，由调用方统一滚到目标栏。
+    pub(in crate::app) fn navigate_to_for_column_reveal(
+        &mut self,
+        path: PathBuf,
+        mode: NavigationMode,
+    ) -> Task<Message> {
+        self.navigate_to_with_column_behavior(
+            path,
+            mode,
+            ColumnNavigationBehavior::RevealManaged,
+        )
+    }
+
+    fn navigate_to_with_column_behavior(
+        &mut self,
+        path: PathBuf,
+        mode: NavigationMode,
+        column_behavior: ColumnNavigationBehavior,
+    ) -> Task<Message> {
+        let came_out_of = match column_behavior {
+            ColumnNavigationBehavior::RevealManaged => None,
+            ColumnNavigationBehavior::ResetColumnsToRoot => self
+                .came_out_of(&path)
+                .filter(|came_out_of| !matches!(came_out_of, CameOutOf::Columns { .. })),
+            ColumnNavigationBehavior::PreserveAncestorColumns => self.came_out_of(&path),
+        };
         self.cancel_expansion_follow_plans();
         let cancel_address_editing = self.cancel_address_editing();
         let loading_placeholder = self.capture_directory_loading_placeholder();
@@ -257,35 +299,47 @@ impl FileBrowser {
         tab.clear_selection();
         tab.directory_collection_phase = DirectoryCollectionPhase::Discovering;
         self.set_entries(empty_directory_entry_snapshot());
+        let pane_id = self.active_pane_id();
         let pane = self.pane_mut();
         pane.reset_directory_view();
         pane.directory_loading_placeholder = loading_placeholder;
         self.clear_selection_context();
         self.retract_global_error(GlobalErrorSource::DirectoryLoad);
         self.follow_terminal_panel_directory();
-        let (request, cancellation) = self.begin_directory_load(self.active_pane_id(), path);
+        let (request, cancellation) = self.begin_directory_load(pane_id, path);
         // 目录已切换：按新存活树裁剪摘要缓存（内存上界机制）。
         self.prune_list_directory_summaries_to_live_roots();
         let navigated = Task::batch([
             cancel_address_editing,
             load_directory_command(
                 request,
-                self.listing_options(self.active_pane_id()),
+                self.listing_options(pane_id),
                 cancellation,
-                self.root_groups_request(self.active_pane_id()),
+                self.root_groups_request(pane_id),
             ),
             self.request_browser_session_save(),
-            self.reveal_address_bar_current_segment(self.active_pane_id()),
+            self.reveal_address_bar_current_segment(pane_id),
         ]);
         match came_out_of {
-            None => navigated,
-            Some(CameOutOf::Columns { folder, selection }) => {
-                Task::batch([navigated, self.reveal_in_columns(folder, selection)])
+            None => {
+                if column_behavior == ColumnNavigationBehavior::RevealManaged {
+                    navigated
+                } else {
+                    Task::batch([navigated, self.reset_column_browser_scroll(pane_id)])
+                }
             }
+            Some(CameOutOf::Columns { folder, selection }) => Task::batch([
+                navigated,
+                self.reveal_in_columns_with_focus(
+                    folder,
+                    selection,
+                    super::selection::ColumnRevealFocus::First,
+                ),
+            ]),
             Some(CameOutOf::Folder(child)) => {
                 self.select_path(child.clone());
-                self.pending_selection_reveal = Some((self.active_pane_id(), child));
-                navigated
+                self.pending_selection_reveal = Some((pane_id, child));
+                Task::batch([navigated, self.reset_column_browser_scroll(pane_id)])
             }
         }
     }
@@ -707,6 +761,13 @@ enum CameOutOf {
         folder: PathBuf,
         selection: Option<PathBuf>,
     },
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ColumnNavigationBehavior {
+    PreserveAncestorColumns,
+    ResetColumnsToRoot,
+    RevealManaged,
 }
 
 #[cfg(test)]

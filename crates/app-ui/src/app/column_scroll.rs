@@ -111,6 +111,14 @@ impl FileBrowser {
             .map(|pane| pane.column_browser_viewport)
     }
 
+    /// 切到新根目录或回到首栏时，把多栏横向滚动条归零到最左端，避免保留旧目录的横向偏移。
+    pub(super) fn reset_column_browser_scroll(&self, pane_id: BrowserPaneId) -> Task<Message> {
+        iced::widget::operation::scroll_to(
+            column_browser_scroll_id(pane_id),
+            scrollable::AbsoluteOffset { x: 0.0, y: 0.0 },
+        )
+    }
+
     pub(super) fn focus_latest_column(&self) -> Task<Message> {
         self.reveal_column_index(column_directories(self).len().saturating_sub(1))
     }
